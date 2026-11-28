@@ -1,5 +1,39 @@
 # Changelog
 
+## 2.4.11
+
+### A ZCode plan refusal no longer looks like a dead credential
+
+The plan lane answers `405 {"code":3012}` for two verdicts that used to land in
+the same bucket:
+
+```
+This client is not supported. Please use the official ZCode client.
+Your account has been suspended for misusing the Start Plan, such as
+proxying it to non-ZCode clients.
+```
+
+Neither sentence matched any signal, so both fell through to the generic
+fallback and the account looked unhealthy for the wrong reason. The first is not
+the account's fault at all — the request shape missed the desktop client's
+attestation gate, and the credential is fine. The second is a vendor flag: the
+credential authenticates, the account is parked upstream.
+
+They are now separated by the sentence, not the code:
+
+| Sentence | Category | Status | Rotates back |
+|---|---|---|---|
+| `This client is not supported` | `policy_blocked` | `degraded` | minutes, automatically |
+| `suspended for misusing the Start Plan` | `policy_blocked` | `cooldown` (7d) | at the deadline |
+
+Never `disabled` in either case. That state is reserved for a credential the
+provider rejected, and no amount of re-logging in lifts a vendor suspension —
+parking it there would leave an operator flipping a row by hand for a week.
+
+Measured against one batch of seven active accounts: three answered "not
+supported", four answered "suspended". Same code, same headers, same body — the
+sentence is the only difference, which is why it is the discriminator.
+
 ## 2.4.10
 
 ### The launcher stops calling a dead database healthy

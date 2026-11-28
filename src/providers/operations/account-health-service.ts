@@ -54,6 +54,18 @@ const GROK_QUOTA_COOLDOWN_MS = 24 * 60 * 60 * 1000;
  * re-enable it by hand.
  */
 const POLICY_BLOCK_COOLDOWN_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * How long a ZCode Start Plan suspension keeps its account out of rotation.
+ *
+ * A vendor suspension is lifted by support, not by waiting, so the cooldown is
+ * not a retry timer — it is the window before the account is offered to routing
+ * again. A week is short enough that a cleared flag comes back on its own and
+ * long enough that a still-flagged account is not retried into a wall every
+ * hour. `sweepExpiredCooldowns` returns it to `active` at the deadline, so a
+ * re-check happens automatically and the operator never has to flip a row.
+ */
+const ZCODE_PLAN_SUSPENSION_COOLDOWN_MS = 7 * 24 * 60 * 60 * 1000;
 /** Providers whose `11140` policy block parks the account for a long cooldown. */
 
 // ===== health/account-recorder.ts =====
@@ -174,6 +186,46 @@ export function classifyAccountError(
   // `subscription:free-usage-exhausted`) must win over the 401/403 auth
   // branch below: an exhausted free tier is quota exhaustion with a
   // cooldown, never a dead credential.
+  // ZCode's plan lane answers `405 {"code":3012}` for two different verdicts
+  // that must not share one classification:
+  //
+  //  - "This client is not supported. Please use the official ZCode client."
+  //    — the request shape did not satisfy the desktop client's attestation
+  //    gate. The credential is fine and the account is fine; only our replay
+  //    is refused. Disabling the account for that throws away a working
+  //    credential because our headers were wrong.
+  //  - "Your account has been suspended for misusing the Start Plan, such as
+  //    proxying it to non-ZCode clients." — a per-account vendor flag. The
+  //    credential authenticates; the account is parked upstream. It must leave
+  //    rotation (cooldown) so routing stops selecting it, but it must never be
+  //    `disabled`: that state is reserved for a rejected credential, and an
+  //    operator re-login cannot lift a vendor suspension.
+  //
+  // Measured on one batch of seven accounts: three answered "not supported"
+  // and four answered "suspended", so the sentence — not the code — is the
+  // discriminator.
+  const zcodePlanGate = providerCode === "3012" || lower.includes("misusing the start plan");
+  if (zcodePlanGate) {
+    const suspended = lower.includes("suspended") || lower.includes("misusing the start plan");
+    if (suspended) {
+      return result(
+        "policy_blocked",
+        "cooldown",
+        ZCODE_PLAN_SUSPENSION_COOLDOWN_MS,
+        new Date(Date.now() + ZCODE_PLAN_SUSPENSION_COOLDOWN_MS),
+        reason("Provider suspended the Start Plan for this account"),
+        origin === "upstream",
+      );
+    }
+    return result(
+      "policy_blocked",
+      "degraded",
+      UNCLASSIFIED_COOLDOWN_MS(),
+      new Date(Date.now() + UNCLASSIFIED_COOLDOWN_MS()),
+      reason("Provider refused the client shape (not a credential or quota failure)"),
+      false,
+    );
+  }
   const quotaSignal =
     statusCode === 402 ||
     providerCode === "insufficient_quota" ||

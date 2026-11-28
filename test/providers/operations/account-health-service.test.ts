@@ -472,6 +472,49 @@ describe("Account Error Classifier", () => {
     }
   });
 
+  test("zcode 3012 suspension parks the account without disabling it", () => {
+    // The vendor flag is per account: the credential authenticates, so
+    // `disabled` would be a lie an operator cannot clear by re-logging in.
+    const res = classifyAccountError(
+      new Error(
+        "Your account has been suspended for misusing the Start Plan, such as proxying it to non-ZCode clients. Please contact support if you believe this is a mistake.",
+      ),
+      {
+        origin: "upstream",
+        scope: "account",
+        credentialEvidence: true,
+        providerCode: "3012",
+        providerId: "zcode",
+        statusCode: 405,
+      },
+    );
+    expect(res.category).toBe("policy_blocked");
+    expect(res.status).toBe("cooldown");
+    expect(res.status).not.toBe("disabled");
+    expect(res.cooldownMs).toBeGreaterThanOrEqual(24 * 3600 * 1000);
+    expect(res.mutatesAccount).toBe(true);
+  });
+
+  test("zcode 3012 client-shape refusal leaves the account in rotation", () => {
+    // Same code, different sentence: our request shape was refused, the
+    // account is fine. Parking it would throw away a working credential.
+    const res = classifyAccountError(
+      new Error("This client is not supported. Please use the official ZCode client."),
+      {
+        origin: "upstream",
+        scope: "account",
+        credentialEvidence: true,
+        providerCode: "3012",
+        providerId: "zcode",
+        statusCode: 405,
+      },
+    );
+    expect(res.category).toBe("policy_blocked");
+    expect(res.status).toBe("degraded");
+    expect(res.status).not.toBe("disabled");
+    expect(res.mutatesAccount).toBe(false);
+  });
+
   test("a non-buddy provider keeps a policy rejection out of rotation changes", () => {
     const res = classifyAccountError(
       new Error('{"code":11140,"msg":"request illegal"}'),
