@@ -1,5 +1,37 @@
 # Changelog
 
+## 2.4.12
+
+### Appeal console files ZCode tickets, not just CodeBuddy appeals
+
+The Appeal page now carries one tab per appealable upstream. CodeBuddy keeps the
+multipart `POST {base}/v2/feedback` shape it had; ZCode files a JSON ticket on
+`POST https://zcode.z.ai/api/v1/feedback/ticket` and returns `ZCT-…` instead of a
+numeric `feedback_id`.
+
+Three things had to change together:
+
+- **The projection keyed on the wrong category.** The banned-account read only
+  matched `policy_blocked_banned`, which the buddy family writes when it
+  *disables* an account. ZCode never disables: a plan-lane suspension parks the
+  account in a 7-day cooldown and records `policy_blocked`, because the
+  credential still authenticates and only the vendor can lift the flag. Both now
+  count as restricted.
+- **The ticket must be attributed to the account.** The upstream binds a ticket
+  to the credential that created it — reading it back with another account's
+  token answers `code 1001 target not found`, and an anonymous token sees
+  nothing. The sender therefore uses the account's own plan token and sends
+  `x-device-mid`, derived from that token, so the ticket carries a device
+  identity instead of the empty string the server stores without the header.
+- **The verdict re-check needed ZCode's sentence.** A suspended plan answers
+  HTTP 405 code 3012 with a sentence rather than a 403, and the same code covers
+  a client-shape refusal that says nothing about the account. Only the
+  "misusing the Start Plan" sentence marks a declined appeal.
+
+`cb_appeals` gained a `ticket_id` column for the string acknowledgement;
+`feedback_id` stays the buddy column. Migration `0029_cb_appeal_ticket_id.sql`
+is idempotent and the baseline carries both columns.
+
 ## 2.4.11
 
 ### A ZCode plan refusal no longer looks like a dead credential

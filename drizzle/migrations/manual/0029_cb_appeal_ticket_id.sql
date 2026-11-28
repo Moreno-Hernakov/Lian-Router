@@ -1,0 +1,21 @@
+-- Hand-run once on any database created from the previous baseline.
+--
+-- Adds the ZCode acknowledgement column. The appeal surface now serves two
+-- upstreams whose acknowledgements have different shapes:
+--
+--   buddy family  POST {base}/v2/feedback          → {"data":{"feedback_id":N}}
+--   ZCode         POST {origin}/api/v1/feedback/ticket → {"data":{"ticket_id":"ZCT-…"}}
+--
+-- `feedback_id` stays the buddy column (bigint); `ticket_id` is text because the
+-- ZCode id is a prefixed string. Exactly one is set per acknowledged appeal, and
+-- a NULL pair means the attempt never opened a ticket.
+--
+-- `0000_baseline.sql` carries both columns, so a database created today has
+-- them. A database created before that edit does not: the ledger
+-- (`lianrouter_schema_migrations`) records `0000_baseline.sql` as applied, so
+-- `bun run db:migrate` will NOT re-run the edited baseline.
+--
+-- Idempotent: safe to run more than once, and safe on a database that already
+-- has the column.
+
+ALTER TABLE cb_appeals ADD COLUMN IF NOT EXISTS ticket_id text;

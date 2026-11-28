@@ -21,8 +21,17 @@ import type {
   AppealVerdictCandidate,
 } from "./contracts";
 
-/** The exact health-classifier verdict the appeal surface treats as "banned". */
-const BANNED_CATEGORY = "policy_blocked_banned";
+/**
+ * The health-classifier verdicts the appeal surface treats as "restricted".
+ *
+ * The buddy family disables an account on a content-policy block and records
+ * `policy_blocked_banned`. ZCode never disables: a plan-lane suspension parks
+ * the account in a long cooldown and records `policy_blocked`, because the
+ * credential still authenticates and only the vendor can lift the flag. Both
+ * mean "the upstream is refusing this account and a human has to ask", which is
+ * exactly the set this surface exists for.
+ */
+const BANNED_CATEGORY_SQL = sql`${providerAccounts.lastErrorCategory} in ('policy_blocked_banned', 'policy_blocked')`;
 
 /** Account columns the console needs; the credential is never part of this. */
 const bannedColumns = {
@@ -34,6 +43,7 @@ const bannedColumns = {
   appealedAt: providerAccountAppeals.appealedAt,
   appealCount: providerAccountAppeals.appealCount,
   feedbackId: providerAccountAppeals.feedbackId,
+  ticketId: providerAccountAppeals.ticketId,
   lastState: providerAccountAppeals.lastState,
   lastAppealError: providerAccountAppeals.lastError,
   verdict: providerAccountAppeals.verdict,
@@ -81,7 +91,7 @@ export class DrizzleAppealStore implements AppealStorePort {
         and(
           eq(providerAccounts.providerId, args.providerId),
           or(isNull(providerAccounts.tenantId), eq(providerAccounts.tenantId, args.tenantId)),
-          eq(providerAccounts.lastErrorCategory, BANNED_CATEGORY),
+          BANNED_CATEGORY_SQL,
           statusFilter,
         ),
       )
@@ -99,6 +109,7 @@ export class DrizzleAppealStore implements AppealStorePort {
       appealedAt: row.appealedAt ?? null,
       appealCount: row.appealCount ?? 0,
       feedbackId: row.feedbackId ?? null,
+      ticketId: row.ticketId ?? null,
       lastState: (row.lastState ?? null) as AppealLastState | null,
       lastAppealError: row.lastAppealError ?? null,
       verdict: row.verdict ?? null,
@@ -126,7 +137,7 @@ export class DrizzleAppealStore implements AppealStorePort {
         and(
           eq(providerAccounts.providerId, args.providerId),
           or(isNull(providerAccounts.tenantId), eq(providerAccounts.tenantId, args.tenantId)),
-          eq(providerAccounts.lastErrorCategory, BANNED_CATEGORY),
+          BANNED_CATEGORY_SQL,
         ),
       );
     const row = rows[0];
@@ -157,7 +168,7 @@ export class DrizzleAppealStore implements AppealStorePort {
         and(
           eq(providerAccounts.providerId, args.providerId),
           or(isNull(providerAccounts.tenantId), eq(providerAccounts.tenantId, args.tenantId)),
-          eq(providerAccounts.lastErrorCategory, BANNED_CATEGORY),
+          BANNED_CATEGORY_SQL,
           args.onlyUnappealed ? isNull(providerAccountAppeals.appealedAt) : undefined,
         ),
       )
@@ -174,6 +185,7 @@ export class DrizzleAppealStore implements AppealStorePort {
     readonly providerId: string;
     readonly succeeded: boolean;
     readonly feedbackId: number | null;
+    readonly ticketId: string | null;
     readonly error: string | null;
     readonly message: string;
     readonly at: Date;
@@ -187,6 +199,7 @@ export class DrizzleAppealStore implements AppealStorePort {
         appealedAt: args.succeeded ? args.at : null,
         appealCount: args.succeeded ? 1 : 0,
         feedbackId: args.succeeded ? args.feedbackId : null,
+        ticketId: args.succeeded ? args.ticketId : null,
         lastState: state,
         lastError: args.error,
         message: args.message,
@@ -203,6 +216,7 @@ export class DrizzleAppealStore implements AppealStorePort {
             ? {
                 appealedAt: args.at,
                 feedbackId: args.feedbackId,
+                ticketId: args.ticketId,
                 appealCount: sql`${providerAccountAppeals.appealCount} + 1`,
               }
             : {}),

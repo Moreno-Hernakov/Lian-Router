@@ -33,7 +33,7 @@ describe("dashboard/backend parity — appeal verdicts", () => {
     expectTypeOf<AppealCounts["accepted"]>().toEqualTypeOf<number>();
     expectTypeOf<AppealCounts["declined"]>().toEqualTypeOf<number>();
     expectTypeOf<AppealRecheckRequest>().toExtend<{
-      providerId: "cb";
+      providerId: "cb" | "cbcn" | "workbuddy" | "zcode";
       limit: number;
       modelId?: string;
     }>();

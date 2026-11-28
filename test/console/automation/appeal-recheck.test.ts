@@ -59,6 +59,7 @@ function memoryStore(seed: readonly SeedRow[]) {
       appealedAt: row.appealedAt,
       appealCount: row.appealedAt === null ? 0 : 1,
       feedbackId: null,
+      ticketId: null,
       lastState: row.appealedAt === null ? null : "appealed",
       lastAppealError: null,
       verdict: row.verdict ?? null,

@@ -117,8 +117,8 @@ const titlesMap: Record<string, { title: string; sub: string }> = {
     sub: "CodeBuddy growth-activity report and hit schedule",
   },
   "/automation/appeal": {
-    title: "CodeBuddy Appeal",
-    sub: "Banned accounts and appeal submission",
+    title: "Appeal",
+    sub: "CodeBuddy and ZCode — restricted accounts and appeal submission",
   },
   "/providers": { title: "Provider Catalog", sub: "Upstream credentials, models, and latency" },
   "/combos": {

@@ -17,6 +17,7 @@ import { buddyAccountUid } from "../../../providers/integrations/buddy/buddy-oau
 import { decodeJwtPayload } from "../../../providers/authentication/oauth-flow-store";
 import type { AppealSendResult } from "./contracts";
 import { APPEAL_DEFAULT_MESSAGE } from "./sender-config";
+import { defaultZcodeAppealMessage } from "./zcode-sender";
 
 /** Fixed per-request budget; a hanging appeal must not stall a batch. */
 export function appealTimeoutMs(): number {
@@ -41,7 +42,10 @@ export const APPEAL_SEQUENTIAL_GAP_MS = 250;
 const BROWSER_UA =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36";
 
-export function defaultAppealMessage(label: string): string {
+export function defaultAppealMessage(label: string, providerId = "cb"): string {
+  // ZCode's ban is a plan-lane suspension, not a content-policy block, so it
+  // gets its own wording; the buddy default would describe the wrong failure.
+  if (providerId.trim().toLowerCase() === "zcode") return defaultZcodeAppealMessage(label);
   return APPEAL_DEFAULT_MESSAGE.replace("{label}", label);
 }
 
@@ -89,7 +93,7 @@ export async function sendAppealForAccount(args: {
   readonly message: string;
   readonly fetcher: typeof fetch;
 }): Promise<AppealSendResult> {
-  const base = { accountId: args.accountId, label: args.label, feedbackId: null };
+  const base = { accountId: args.accountId, label: args.label, feedbackId: null, ticketId: null };
   const uid = appealAccountUid(args.credential);
   if (!uid) {
     return {

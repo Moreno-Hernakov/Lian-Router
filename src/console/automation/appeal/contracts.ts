@@ -16,10 +16,26 @@
 import type { ConsoleAccessResolver } from "../../auth/access";
 import type { AuditSink } from "../../domains/audit/contracts";
 import { ConsoleDomainError } from "../../shared/errors";
-import { BUDDY_PROVIDER_IDS } from "../../../providers/provider-metadata";
 
-/** Default provider when the body omits one: appeals are a buddy-family feature. */
+/** Default provider when the body omits one: the console opens on CodeBuddy. */
 export const APPEAL_DEFAULT_PROVIDER_ID = "cb";
+
+/**
+ * Providers the appeal surface can file against.
+ *
+ * Two upstreams answer an appeal at all, and they answer differently: the buddy
+ * family takes a multipart `content` field on `{base}/v2/feedback` and returns
+ * `feedback_id`, while ZCode takes a JSON ticket on `{origin}/api/v1/feedback/ticket`
+ * and returns `ticket_id`. Everything else — the banned-account projection, the
+ * batch pacing, the verdict re-check — is shared, so the provider id is the only
+ * switch the pass needs.
+ */
+export const APPEAL_PROVIDER_IDS: readonly string[] = ["cb", "cbcn", "workbuddy", "zcode"];
+
+/** True for the ZCode upstream, whose ticket shape differs from the buddy family. */
+export function isZcodeAppealProvider(providerId: string): boolean {
+  return providerId.trim().toLowerCase() === "zcode";
+}
 
 /** How many banned account rows one list read returns; counts cover every row. */
 export const APPEAL_ACCOUNT_PAGE_LIMIT = 500;
@@ -81,6 +97,8 @@ export interface AppealAccountRow {
   readonly appealedAt: string | null;
   readonly appealCount: number;
   readonly feedbackId: number | null;
+  /** ZCode's `ZCT-…` acknowledgement; `null` for the buddy family. */
+  readonly ticketId: string | null;
   readonly lastState: AppealLastState | null;
   readonly lastAppealError: string | null;
   readonly verdict: AppealVerdict | null;
@@ -98,6 +116,8 @@ export interface AppealSendResult {
   readonly label: string;
   readonly state: "appealed" | "error";
   readonly feedbackId: number | null;
+  /** ZCode ticket id when the upstream opened one; `null` otherwise. */
+  readonly ticketId: string | null;
   readonly error: string | null;
 }
 
@@ -118,6 +138,7 @@ export interface AppealAccountRecord {
   readonly appealedAt: Date | null;
   readonly appealCount: number;
   readonly feedbackId: number | null;
+  readonly ticketId: string | null;
   readonly lastState: AppealLastState | null;
   readonly lastAppealError: string | null;
   readonly verdict: AppealVerdict | null;
@@ -222,6 +243,7 @@ export interface AppealStorePort {
     readonly providerId: string;
     readonly succeeded: boolean;
     readonly feedbackId: number | null;
+    readonly ticketId: string | null;
     readonly error: string | null;
     readonly message: string;
     readonly at: Date;
@@ -257,7 +279,7 @@ export function normalizeAppealProviderId(raw: unknown): string {
   if (raw === undefined || raw === null || raw === "") return APPEAL_DEFAULT_PROVIDER_ID;
   if (typeof raw !== "string") return invalid("providerId must be a string");
   const normalized = raw.trim().toLowerCase();
-  if (!BUDDY_PROVIDER_IDS.has(normalized)) return invalid(`Unknown provider "${raw}"`);
+  if (!APPEAL_PROVIDER_IDS.includes(normalized)) return invalid(`Unknown provider "${raw}"`);
   return normalized;
 }
 
@@ -328,6 +350,7 @@ export function toAppealAccountRow(record: AppealAccountRecord): AppealAccountRo
     appealedAt: isoOrNull(record.appealedAt),
     appealCount: record.appealCount,
     feedbackId: record.feedbackId,
+    ticketId: record.ticketId,
     lastState: record.lastState,
     lastAppealError: record.lastAppealError,
     verdict: record.verdict,

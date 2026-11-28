@@ -22,6 +22,7 @@ function row(overrides: Partial<AppealAccountRow> = {}): AppealAccountRow {
     appealedAt: null,
     appealCount: 0,
     feedbackId: null,
+    ticketId: null,
     lastState: null,
     lastAppealError: null,
     verdict: null,

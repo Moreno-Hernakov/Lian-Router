@@ -17,7 +17,9 @@ import {
   type AppealSendResponse,
   type AppealVerdictCandidate,
 } from "./contracts";
+import { isZcodeAppealProvider } from "./contracts";
 import { APPEAL_SEQUENTIAL_GAP_MS, defaultAppealMessage, sendAppealForAccount } from "./upstream";
+import { sendZcodeAppealForAccount } from "./zcode-sender";
 
 const sleep = (ms: number): Promise<void> => {
   const { promise, resolve } = Promise.withResolvers<void>();
@@ -53,7 +55,7 @@ export async function runAppealPass(args: {
     if (index > 0) await sleep(APPEAL_SEQUENTIAL_GAP_MS);
     // A custom message goes out verbatim to every account in the batch; the
     // default substitutes each account's own label, never another's.
-    const effective = message || defaultAppealMessage(pick.label);
+    const effective = message || defaultAppealMessage(pick.label, providerId);
     results.push(
       await appealOneAccount({
         deps,
@@ -94,6 +96,7 @@ export async function appealOneAccount(args: {
   const record = async (
     state: AppealSendResult["state"],
     feedbackId: number | null,
+    ticketId: string | null,
     error: string | null,
   ): Promise<AppealSendResult> => {
     await deps.store.recordAppeal({
@@ -101,18 +104,33 @@ export async function appealOneAccount(args: {
       providerId,
       succeeded: state === "appealed",
       feedbackId,
+      ticketId,
       error,
       message: args.recordMessage,
       at,
     });
-    return { accountId, label, state, feedbackId, error };
+    return { accountId, label, state, feedbackId, ticketId, error };
   };
 
   let credential: string;
   try {
     credential = await deps.resolveCredential(providerId as ProviderId, accountId);
   } catch (error) {
-    return record("error", null, error instanceof Error ? error.message : "Credential resolution failed.");
+    return record("error", null, null, error instanceof Error ? error.message : "Credential resolution failed.");
+  }
+
+  // The two upstreams answer different shapes: ZCode files a JSON ticket and
+  // returns `ticket_id`, the buddy family posts a multipart form and returns
+  // `feedback_id`. The provider id is the only switch.
+  if (isZcodeAppealProvider(providerId)) {
+    const result = await sendZcodeAppealForAccount({
+      accountId,
+      label,
+      credential,
+      message: args.message,
+      fetcher: deps.fetcher ?? globalThis.fetch,
+    });
+    return record(result.state, null, result.ticketId, result.error);
   }
 
   const result = await sendAppealForAccount({
@@ -123,7 +141,7 @@ export async function appealOneAccount(args: {
     message: args.message,
     fetcher: deps.fetcher ?? globalThis.fetch,
   });
-  return record(result.state, result.feedbackId, result.error);
+  return record(result.state, result.feedbackId, null, result.error);
 }
 
 /**
@@ -136,10 +154,16 @@ export async function appealOneAccount(args: {
  * channel verification) is not a verdict on the account, so it is excluded
  * explicitly rather than being read as a ban.
  */
-function stillRestricted(outcome: AppealProbeOutcome): boolean {
+export function stillRestricted(outcome: AppealProbeOutcome): boolean {
   const text = outcome.error ?? "";
   if (/\b11128\b|conversation id|channel verification|failed channel/i.test(text)) return false;
   if (/\b11140\b|request illegal|has been restricted/i.test(text)) return true;
+  // ZCode refuses a suspended plan with HTTP 405 code 3012 and a sentence rather
+  // than a 403: "This client is not supported" (a client-shape refusal, not a
+  // verdict on the account) or "suspended for misusing the Start Plan" (a real
+  // per-account flag). Only the suspension sentence means the appeal was read
+  // and refused; the client-shape one says nothing about the ban.
+  if (/misusing the start plan|suspended for/i.test(text)) return true;
   return outcome.statusCode === 403;
 }
 

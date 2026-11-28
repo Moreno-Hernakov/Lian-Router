@@ -290,6 +290,8 @@ export interface AppealCounts extends BackendAppealCounts {
 export interface AppealAccountRow extends BackendAppealAccountRow {
   readonly verdict: AppealVerdict | null;
   readonly verdictCheckedAt: string | null;
+  /** ZCode's `ZCT-…` acknowledgement; `null` for the buddy family. */
+  readonly ticketId: string | null;
 }
 
 export interface AppealAccountsResponse {
@@ -310,9 +312,12 @@ export type AppealStatusFilter =
   | "accepted"
   | "declined";
 
+/** Provider ids the appeal surface files against. */
+export type AppealProviderId = "cb" | "cbcn" | "workbuddy" | "zcode";
+
 /** Wire body for `POST /automation/appeal/send`. */
 export interface AppealSendRequest {
-  readonly providerId: "cb";
+  readonly providerId: AppealProviderId;
   readonly limit: number;
   /** Empty string ⇒ the backend's default per-account message. */
   readonly message: string;
@@ -322,7 +327,7 @@ export interface AppealSendRequest {
 
 /** Wire body for `POST /automation/appeal/recheck`. */
 export interface AppealRecheckRequest {
-  readonly providerId: "cb";
+  readonly providerId: AppealProviderId;
   readonly limit: number;
   /** Omitted by this page: the backend picks its default model. */
   readonly modelId?: string;

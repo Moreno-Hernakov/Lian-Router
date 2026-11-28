@@ -8,7 +8,13 @@ import { Input } from "../components/ui/input";
 import { DataTable, StatCard } from "../components/ui/layout";
 import { EmptyState, ErrorState, LoadingState } from "../components/ui/state";
 import { Toolbar } from "../components/ui/toolbar";
-import { useAppealAccounts, useAppealRecheck, useAppealSend } from "../lib/hooks/appeal";
+import {
+  APPEAL_PROVIDER_ID,
+  ZCODE_APPEAL_PROVIDER_ID,
+  useAppealAccounts,
+  useAppealRecheck,
+  useAppealSend,
+} from "../lib/hooks/appeal";
 import type {
   AppealAccountRow,
   AppealRecheckResponse,
@@ -40,13 +46,42 @@ import {
 } from "./appeal-model";
 
 /**
- * CodeBuddy appeal console.
+ * Appeal console.
  *
- * One job: show which accounts the upstream banned (the health classifier's
- * `policy_blocked_banned` verdict), which of those already have an accepted
- * appeal ticket, and fire the appeal POST for the rest — one by one, with a
- * bounded batch. Everything here is a view of `/automation/appeal/*`.
+ * One job: show which accounts the upstream restricted, which of those already
+ * have an acknowledged appeal ticket, and fire the appeal POST for the rest —
+ * one by one, with a bounded batch. Everything here is a view of
+ * `/automation/appeal/*`.
+ *
+ * Two upstreams answer an appeal, so the page carries one tab each: the buddy
+ * family (CodeBuddy) posts a multipart form to `{base}/v2/feedback` and returns
+ * a numeric `feedback_id`; ZCode posts a JSON ticket to
+ * `{origin}/api/v1/feedback/ticket` and returns a `ZCT-…` id. The projection,
+ * the pacing and the verdict re-check are shared, so only the provider id
+ * changes between tabs.
  */
+
+/** One tab per appealable upstream, in display order. */
+const APPEAL_PROVIDERS = [
+  {
+    id: APPEAL_PROVIDER_ID,
+    label: "CodeBuddy",
+    totalDetail: "banned cb accounts",
+    bannedHint: "From the health classifier (policy_blocked_banned). Never-appealed first. Paginated 25 per page.",
+    emptyMessage: "Nothing to appeal: no account carries the upstream ban verdict.",
+  },
+  {
+    id: ZCODE_APPEAL_PROVIDER_ID,
+    label: "ZCode",
+    totalDetail: "restricted zcode accounts",
+    bannedHint:
+      "Accounts the ZCode plan lane refused with 3012 (policy_blocked). Never-appealed first. Paginated 25 per page.",
+    emptyMessage:
+      "Nothing to appeal: no ZCode account carries the plan-lane restriction verdict.",
+  },
+] as const;
+
+type AppealProviderTab = (typeof APPEAL_PROVIDERS)[number]["id"];
 
 export function AppealStateCell({ row }: { readonly row: AppealAccountRow }): ReactNode {
   const state = appealStateOf(row);
@@ -175,10 +210,13 @@ export function VerdictLine({
 }
 
 export default function Appeal(): ReactNode {
+  const [provider, setProvider] = useState<AppealProviderTab>(APPEAL_PROVIDER_ID);
   const [statusFilter, setStatusFilter] = useState<AppealStatusFilter>("all");
-  const accountsQuery = useAppealAccounts(statusFilter);
-  const send = useAppealSend();
-  const recheck = useAppealRecheck();
+  const accountsQuery = useAppealAccounts(statusFilter, provider);
+  const send = useAppealSend(provider);
+  const recheck = useAppealRecheck(provider);
+  const providerMeta =
+    APPEAL_PROVIDERS.find((entry) => entry.id === provider) ?? APPEAL_PROVIDERS[0];
 
   const [sendLimit, setSendLimit] = useState(APPEAL_SEND_DEFAULT);
   const [message, setMessage] = useState("");
@@ -190,6 +228,19 @@ export default function Appeal(): ReactNode {
 
   const accounts = accountsQuery.data?.accounts ?? [];
   const counts = accountsQuery.data?.counts;
+
+  /**
+   * A batch result belongs to the provider it was filed against: leaving it on
+   * screen under the other tab would read as that provider's outcome.
+   */
+  const switchProvider = (next: AppealProviderTab) => {
+    if (next === provider) return;
+    setProvider(next);
+    setStatusFilter("all");
+    setPage(1);
+    setLastRun(null);
+    setLastRecheck(null);
+  };
 
   const totalPages = appealPageCount(accounts.length);
   const currentPage = Math.min(page, totalPages);
@@ -250,6 +301,26 @@ export default function Appeal(): ReactNode {
         />
       ) : (
         <>
+          {/* 0. Provider tabs: one appealable upstream per tab */}
+          <div
+            role="tablist"
+            aria-label="Appeal provider"
+            style={{ display: "flex", gap: "4px", flexWrap: "wrap" }}
+          >
+            {APPEAL_PROVIDERS.map((entry) => (
+              <Button
+                key={entry.id}
+                role="tab"
+                aria-selected={provider === entry.id}
+                variant={provider === entry.id ? "primary" : "secondary"}
+                size="sm"
+                onClick={() => switchProvider(entry.id)}
+              >
+                {entry.label}
+              </Button>
+            ))}
+          </div>
+
           {/* 1. Send controls */}
           <Card>
             <CardHeader
@@ -446,7 +517,7 @@ export default function Appeal(): ReactNode {
             <StatCard
               label="Total"
               value={String(counts?.total ?? 0)}
-              detail="banned cb accounts"
+              detail={providerMeta.totalDetail}
               icon={<Users size={12} />}
               tone="accent"
             />
@@ -491,7 +562,7 @@ export default function Appeal(): ReactNode {
           <Card>
             <CardHeader
               title="Banned accounts"
-              subtitle="From the health classifier (policy_blocked_banned). Never-appealed first. Paginated 25 per page."
+              subtitle={providerMeta.bannedHint}
               icon={<ShieldBan size={15} />}
               action={
                 <Button
@@ -561,7 +632,7 @@ export default function Appeal(): ReactNode {
                   title="No banned accounts"
                   message={
                     statusFilter === "all"
-                      ? "Nothing to appeal: no account carries the upstream ban verdict."
+                      ? providerMeta.emptyMessage
                       : "No account matches this filter."
                   }
                 />

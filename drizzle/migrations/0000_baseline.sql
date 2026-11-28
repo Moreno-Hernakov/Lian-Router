@@ -542,6 +542,7 @@ CREATE TABLE "cb_appeals" (
   "appealed_at" timestamp with time zone,
   "appeal_count" integer DEFAULT 0 NOT NULL,
   "feedback_id" bigint,
+  "ticket_id" text,
   "last_state" text,
   "last_error" text,
   "message" text,

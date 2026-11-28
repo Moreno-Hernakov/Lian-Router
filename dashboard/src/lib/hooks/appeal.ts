@@ -13,11 +13,15 @@ import { queryKeys } from "../query-keys";
 import { querySignal } from "./common";
 
 /**
- * The appeal surface is buddy-family on the backend but the dashboard only
- * exposes the CodeBuddy pool today, same as the growth-report page. The id is
- * a parameter so a second provider needs no hook-layer change.
+ * Providers the appeal surface can file against. Two upstreams answer an
+ * appeal at all: the buddy family (CodeBuddy, `cb`/`cbcn`/`workbuddy`) and
+ * ZCode. The dashboard exposes one tab per upstream, and every hook takes the
+ * id so the two share the same page machinery.
  */
 export const APPEAL_PROVIDER_ID = "cb";
+
+/** ZCode's plan-lane suspension is appealed on its own ticket endpoint. */
+export const ZCODE_APPEAL_PROVIDER_ID = "zcode";
 
 /** Path for the banned-account projection, with the server-side status filter. */
 export function appealAccountsPath(
@@ -57,18 +61,24 @@ export function useAppealAccounts(
 }
 
 /** The wire body for one send. Exported so the contract stays testable. */
-export function appealSendRequest(input: Omit<AppealSendRequest, "providerId">): AppealSendRequest {
-  return { providerId: APPEAL_PROVIDER_ID, ...input };
+export function appealSendRequest(
+  input: Omit<AppealSendRequest, "providerId">,
+  providerId: string = APPEAL_PROVIDER_ID,
+): AppealSendRequest {
+  return { providerId: providerId as AppealSendRequest["providerId"], ...input };
 }
 
 /**
  * Fires one batch appeal and returns per-account results, so the page renders
  * this run's outcome instead of guessing from refreshed counts.
  */
-export async function postAppealSend(input: Omit<AppealSendRequest, "providerId">): Promise<AppealSendResponse> {
+export async function postAppealSend(
+  input: Omit<AppealSendRequest, "providerId">,
+  providerId: string = APPEAL_PROVIDER_ID,
+): Promise<AppealSendResponse> {
   return consoleRequest<AppealSendResponse>("/automation/appeal/send", {
     method: "POST",
-    body: JSON.stringify(appealSendRequest(input)),
+    body: JSON.stringify(appealSendRequest(input, providerId)),
   });
 }
 
@@ -76,7 +86,7 @@ export async function postAppealSend(input: Omit<AppealSendRequest, "providerId"
 export function useAppealSend(providerId: string = APPEAL_PROVIDER_ID) {
   const queryClient = useQueryClient();
   return useMutation<AppealSendResponse, ApiErrorShape, Omit<AppealSendRequest, "providerId">>({
-    mutationFn: postAppealSend,
+    mutationFn: (input) => postAppealSend(input, providerId),
     onSuccess: async () => {
       await queryClient.invalidateQueries({
         queryKey: queryKeys.automation.appealAccountsAll(providerId),
@@ -88,17 +98,19 @@ export function useAppealSend(providerId: string = APPEAL_PROVIDER_ID) {
 /** The wire body for one verdict re-check. Exported so the contract stays testable. */
 export function appealRecheckRequest(
   input: Omit<AppealRecheckRequest, "providerId">,
+  providerId: string = APPEAL_PROVIDER_ID,
 ): AppealRecheckRequest {
-  return { providerId: APPEAL_PROVIDER_ID, ...input };
+  return { providerId: providerId as AppealRecheckRequest["providerId"], ...input };
 }
 
 /** Asks the backend to re-read the upstream verdict for already-appealed accounts. */
 export async function postAppealRecheck(
   input: Omit<AppealRecheckRequest, "providerId">,
+  providerId: string = APPEAL_PROVIDER_ID,
 ): Promise<AppealRecheckResponse> {
   return consoleRequest<AppealRecheckResponse>("/automation/appeal/recheck", {
     method: "POST",
-    body: JSON.stringify(appealRecheckRequest(input)),
+    body: JSON.stringify(appealRecheckRequest(input, providerId)),
   });
 }
 
@@ -110,7 +122,7 @@ export function useAppealRecheck(providerId: string = APPEAL_PROVIDER_ID) {
     ApiErrorShape,
     Omit<AppealRecheckRequest, "providerId">
   >({
-    mutationFn: postAppealRecheck,
+    mutationFn: (input) => postAppealRecheck(input, providerId),
     onSuccess: async () => {
       await queryClient.invalidateQueries({
         queryKey: queryKeys.automation.appealAccountsAll(providerId),

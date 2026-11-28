@@ -1088,6 +1088,13 @@ export const providerAccountAppeals = pgTable(
     appealedAt: timestamp("appealed_at", { withTimezone: true }),
     appealCount: integer("appeal_count").notNull().default(0),
     feedbackId: bigint("feedback_id", { mode: "number" }),
+    /**
+     * ZCode's acknowledgement, which is a string (`ZCT-…`) rather than the
+     * buddy family's numeric `feedback_id`. Both columns exist because the two
+     * upstreams answer differently and one row shape serves both; exactly one
+     * of them is set per acknowledged appeal.
+     */
+    ticketId: text("ticket_id"),
     lastState: text("last_state").$type<"appealed" | "error">(),
     lastError: text("last_error"),
     message: text("message"),
