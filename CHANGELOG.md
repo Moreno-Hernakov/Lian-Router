@@ -1,5 +1,33 @@
 # Changelog
 
+## 2.4.9
+
+### The tray actually starts on a machine whose Bun predates 1.4.2
+
+2.4.8 was built from a tree that did not contain the fix it shipped next to. On
+Windows the tray died before the icon appeared and the operator got a Win32
+error dialog instead:
+
+```
+Unable to convert 140698721517568 to a pointer
+```
+
+That number is the `HMODULE` from `GetModuleHandleW`. It is above 2^32, and the
+2.4.8 bundle declared every Win32 handle as `ptr`; older Bun releases only
+convert a `ptr` argument from a buffer, `null`, or a small `number`, so
+`CreateWindowExW` threw before any window existed. The handles are now `u64` —
+the x64 calling convention puts an integer handle and a pointer in the same
+register, so the ABI is identical while the conversion succeeds on every Bun
+that has `bun:ffi` at all. Buffer arguments stay `ptr`, and a null handle is
+spelled `0n` because `u64` rejects `null`.
+
+The same release fixes the console window that opened next to the icon and took
+the gateway down when it was closed: `lianrouter tray` handed the session to the
+tray host and then blocked, so the console-subsystem image kept a window alive
+for as long as the tray ran, and closing that window ended the launcher and its
+gateway with it. The launcher now leaves the tray owning the session without a
+blocking console.
+
 ## Unreleased
 
 ### `init` repairs the config instead of refusing it, and startup repairs it too
