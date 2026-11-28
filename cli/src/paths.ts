@@ -234,7 +234,17 @@ export function consoleUrl(port: number, host: string = "localhost"): string {
   return `http://${host}:${port}/console`;
 }
 
-/** Health probe URL used by the supervisor's readiness wait. */
+/**
+ * Health probe URL used by the supervisor's readiness wait.
+ *
+ * `/health/ready`, not `/health`. The plain route answers `{status:"ok"}` from
+ * the listener alone and never touches Postgres, so a gateway whose database is
+ * down still returns 200 — the launcher then declared the install healthy while
+ * every data-plane request failed with `ECONNREFUSED 127.0.0.1:55433` and the
+ * console rendered "Console unavailable". Readiness reports `db`, `redis` and
+ * `migrations` and answers 503 when any of them is unusable, which is the
+ * question the launcher is actually asking.
+ */
 export function healthUrl(port: number): string {
-  return `http://127.0.0.1:${port}/health`;
+  return `http://127.0.0.1:${port}/health/ready`;
 }

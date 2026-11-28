@@ -1,5 +1,28 @@
 # Changelog
 
+## 2.4.10
+
+### The launcher stops calling a dead database healthy
+
+`GET /health` answers `{"status":"ok"}` from the listener alone and never touches
+Postgres. The supervisor polled exactly that URL, so an install whose database
+had died still reported success: the launcher printed its banner, the console
+loaded, and every data-plane request failed with
+`ECONNREFUSED 127.0.0.1:55433` behind a "Console unavailable" page that blamed a
+credential.
+
+The readiness wait now polls `/health/ready`, which reports `db`, `redis` and
+`migrations` and answers 503 when any of them is unusable. That is the question
+the launcher was always asking; `/health` stays as the liveness probe for
+process supervisors, where a database check would restart a healthy gateway.
+
+Measured on this machine with the cluster stopped:
+
+```
+GET /health       200  {"status":"ok"}
+GET /health/ready 503  {"status":"not_ready","db":"disconnected",...}
+```
+
 ## 2.4.9
 
 ### The tray actually starts on a machine whose Bun predates 1.4.2
