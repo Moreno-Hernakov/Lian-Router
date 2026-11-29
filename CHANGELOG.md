@@ -1,5 +1,41 @@
 # Changelog
 
+## 2.4.13
+
+### A capped upstream no longer kills the conversation it was refusing
+
+The xingchi gateway refuses any request body carrying 100 assistant turns:
+
+```
+400 当前会话模型已回复 100 轮，达到上限 … This conversation has reached 100
+model turns. Run /compact to continue with a summarized context, or /new to
+start a new session. (type=invalid_request)
+```
+
+Measured against the live gateway, the cap counts **`assistant` entries** in
+`messages`: 99 answer, 100 are refused, an assistant turn with empty content
+still counts, and `tool` turns do not. It is stateless — the same body is
+refused every time, and a 99-turn body answers immediately afterwards.
+
+That made it a deadlock rather than a limit. Compaction is an ordinary chat
+request, so a client that reached 100 turns could no longer ask the model to
+summarise the history it needed to shed. Every later turn was refused,
+`/compact` included, and the conversation was dead for good. The desktop
+client's own retry loop proved it: `Compacting context…` spinning at 27% for
+45 minutes, each attempt rejected with the same 400.
+
+`src/transport/translation/turn-cap-fold.ts` folds the oldest assistant turns
+into the user turn that preceded them as a plain-text transcript, one turn
+below the cap. Nothing is dropped: a folded round takes its `tool` results with
+it, so no `toolResult` is left answering a `toolCall` that no longer exists, and
+the tail of the conversation keeps its native shape. Folding is applied per
+candidate in `handleProviderProxyRequest`, because failover can move an attempt
+to a different provider, and only providers with a measured cap are touched.
+
+`CompatibilityProfile.max_assistant_turns` carries the ceiling for providers
+that declare one; `GATEWAY_ASSISTANT_TURN_CAP` in the fold module holds the
+measured values (`xingchi: 100`).
+
 ## 2.4.12
 
 ### Appeal console files ZCode tickets, not just CodeBuddy appeals

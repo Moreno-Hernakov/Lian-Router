@@ -38,6 +38,19 @@ export interface CompatibilityProfile {
    * bundled specs declare it on `ApiKeyProviderSpec.gatewayUserAgent`.
    */
   readonly gateway_user_agent?: boolean;
+  /**
+   * Hard ceiling on `assistant` entries per request, for upstreams that refuse
+   * a long history outright instead of truncating it.
+   *
+   * The xingchi gateway answers a body carrying 100 assistant turns with
+   * `400 … 当前会话模型已回复 100 轮，达到上限 … This conversation has reached
+   * 100 model turns`. The check is stateless and counts assistant entries only
+   * — empty turns included, `tool` turns excluded — so once a client reaches
+   * the ceiling every later request is refused, including the compaction
+   * request that would have shortened the history. `turn-cap-fold.ts` folds
+   * the oldest turns into text to stay one below the cap.
+   */
+  readonly max_assistant_turns?: number;
 }
 
 /** Identity and routing defaults for every builtin provider. */

@@ -12,6 +12,7 @@ import type { LianRouterDatabase } from "../../persistence/postgres";
 import type { RouteSnapshotService } from "../routing/route-model";
 import { releaseAttemptLeases } from "./leases";
 import { withProviderSystemPrompt } from "./provider-system-prompt";
+import { withTurnCapFold } from "../translation/turn-cap-fold";
 import { chatAdapter } from "../surface/chat/adapter";
 import { responsesAdapter } from "../surface/responses/adapter";
 import { messagesAdapter } from "../surface/messages/adapter";
@@ -202,11 +203,22 @@ export async function handleProviderProxyRequest(
       // failover attempt carries the text of the provider it actually reaches
       // rather than the one it started on. Applied here, before either the
       // streaming or the buffered path reads `dispatchRequest`, so both see it.
-      const dispatchRequest = withProviderSystemPrompt(
-        candidate.model_id === canonicalRequest.model
-          ? canonicalRequest
-          : { ...canonicalRequest, model: candidate.model_id },
-        candidate.system_prompt,
+      //
+      // Some upstreams also refuse a history outright instead of truncating
+      // it: the xingchi gateway rejects any body carrying 100 assistant turns,
+      // and the refusal is stateless, so the client can never send the
+      // compaction that would shorten it. Folding the oldest turns to text
+      // keeps the conversation alive without losing their content. Applied per
+      // candidate because failover can move the attempt to a different
+      // provider, and only providers with a measured cap are touched.
+      const dispatchRequest = withTurnCapFold(
+        withProviderSystemPrompt(
+          candidate.model_id === canonicalRequest.model
+            ? canonicalRequest
+            : { ...canonicalRequest, model: candidate.model_id },
+          candidate.system_prompt,
+        ),
+        candidate.provider_id,
       );
       if (canonicalRequest.stream) {
         const outboundFetch = deps.networkBindingFactory?.fetch(
