@@ -21,9 +21,10 @@ export interface ProviderModule {
   readonly baseUrl: string;
   readonly upstreamHost: { readonly hostname: string; readonly port: number };
   readonly loadAuthentication?: () => Promise<ProviderAuthentication>;
-  readonly loadQuotaCollector?: () => Promise<QuotaFetcher>;
   readonly loadModelDiscovery?: () => Promise<ProviderModelDiscovery>;
+  readonly loadQuotaCollector?: () => Promise<QuotaFetcher>;
   readonly modelDiscoveryRequiresCredential?: boolean;
+  readonly modelDiscoveryMode?: ModelDiscoveryMode;
   readonly loadAdapter: () => Promise<ProviderAdapter>;
   /** Lazy model-catalog loader kept separate from heavy adapter modules. */
   readonly loadModels?: () => Promise<readonly ModelDefinition[]>;
@@ -33,6 +34,9 @@ export interface ProviderModule {
   readonly requiresAccount: boolean;
   readonly defaultBypassProxy?: boolean;
 }
+
+/** Whether a live model roster extends the catalog or replaces automatic rows. */
+export type ModelDiscoveryMode = "merge" | "replace";
 
 /**
  * Derives a registry registration from a fully populated provider module.
@@ -54,6 +58,7 @@ export function toRegistration(module: ProviderModule): ProviderRegistration {
     ...(module.modelDiscoveryRequiresCredential === undefined
       ? {}
       : { modelDiscoveryRequiresCredential: module.modelDiscoveryRequiresCredential }),
+    ...(module.modelDiscoveryMode === undefined ? {} : { modelDiscoveryMode: module.modelDiscoveryMode }),
   };
 }
 
@@ -199,6 +204,7 @@ export interface ProviderRegistration {
   readonly loadQuotaCollector?: () => Promise<QuotaFetcher>;
   readonly loadModelDiscovery?: () => Promise<ProviderModelDiscovery>;
   readonly modelDiscoveryRequiresCredential?: boolean;
+  readonly modelDiscoveryMode?: ModelDiscoveryMode;
 }
 
 /** Authentication capabilities exposed by one provider integration. */
@@ -493,6 +499,10 @@ export class ProviderRegistry {
   modelDiscoveryRequiresCredential(providerId: string): boolean {
     const normalized = parseProviderId(providerId);
     return this.#registrations.get(normalized)?.modelDiscoveryRequiresCredential !== false;
+  }
+  /** Whether a discovered roster replaces automatic catalog rows. */
+  modelDiscoveryMode(providerId: string): ModelDiscoveryMode {
+    return this.#registrations.get(parseProviderId(providerId))?.modelDiscoveryMode ?? "merge";
   }
 }
 

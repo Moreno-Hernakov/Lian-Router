@@ -359,10 +359,12 @@ Ownership is one-directional and worth stating plainly:
 - The **supervisor** owns the child's lifecycle inside that process: spawn,
   health wait, log pumping, restart budget, pid file. Nothing else calls
   `Bun.spawn` for the gateway.
-- The **gateway child** owns the port, the database, and every request. The
-  launcher never speaks HTTP to a provider and never touches the database.
-- The **tray host** owns a Win32 message pump and nothing else. It calls the
-  control plane for every action.
+- The **gateway child** owns the HTTP port and request handling.
+- The **launcher** starts and stops the install's embedded PostgreSQL cluster
+  through `pg_ctl` when `DATABASE_MODE=embedded`; an external database keeps its
+  own lifecycle.
+- The **tray host** owns the Win32 message pump and calls the launcher's control
+  plane for every action.
 
 `resolveRuntime()` picks what to spawn: from a source checkout the child is
 `bun run <repo>/src/main.ts`; from an install it is the compiled binary in the
@@ -377,33 +379,27 @@ session therefore cannot keep the gateway inside the launcher's console
 attachment, or the operator's ordinary act of closing the window takes the whole
 stack down while the icon is still on the taskbar.
 
-Two surfaces enforce this, and they have to agree:
+Choosing **Hide to Tray** stops the foreground session and starts a detached
+`cli.js tray --headless --no-open` owner through `node:child_process`. The owner
+starts PostgreSQL, the gateway, and the tray control server. The foreground
+launcher returns only after the new owner's pid appears in `run/control.json`,
+the gateway answers `/health/ready`, and the tray pid is alive. Closing the old
+terminal after that point cannot close the processes serving the dashboard.
 
-- **`Bun.spawn(..., { detached: true })` for the gateway, the tray host, and a
-  resurrected launcher.** On Windows this reaches the runtime as
-  `DETACHED_PROCESS`, so the child inherits no console and receives no close
-  event. `detached` changes only the console attachment — it does not release
-  the parent's handle — so `Supervisor.detach()` and `child.unref()` remain the
-  explicit "let it outlive me" call.
-- **`hideConsoleWindow()` calls `GetConsoleWindow`/`ShowWindow` over `bun:ffi`
-  in its own process.** `GetConsoleWindow` answers for the *calling* process's
-  console, so the call must be made where the window is. A helper is not
-  automatically wrong — one that inherits stdio is attached to the same console
-  and gets the same handle — but the launcher spawns helpers with
-  `stdio: "ignore"`, and that combination turns the call into a silent no-op.
-  In-process removes the inheritance dependency and the PowerShell round-trip.
-  The return value is read back with `IsWindowVisible`, because `ShowWindow`
-  reports the *previous* visibility rather than success.
+The background owner starts PostgreSQL with `pg_ctl start`, writing the server
+log to `logs/pg.log`, and stops it with `pg_ctl stop` after the gateway exits.
+This keeps PostgreSQL workers outside the foreground console's lifetime. The
+launcher still owns shutdown; leaving PostgreSQL detached does not mean leaving
+it unmanaged.
 
-Hiding the window is cosmetic; detachment is the lifecycle guarantee. Both are
-needed: the first is what the operator asked for, the second is what makes it
-safe.
+`hideConsoleWindow()` calls `GetConsoleWindow`/`ShowWindow` through `bun:ffi` in
+the background owner's process. The call reads back `IsWindowVisible`, because
+`ShowWindow` reports previous visibility rather than success. Hiding is cosmetic;
+the detached owner and readiness handshake establish the lifecycle guarantee.
 
-One limit worth recording: under Windows Terminal the handle is a
-`PseudoConsoleWindow` owned by the attaching client and already invisible, so
-hiding it does not close the tab. `FreeConsole` is what actually tears that
-console down. The tray session survives either way, because the gateway is
-detached from the console, not hidden with it.
+Under Windows Terminal the handle can be a `PseudoConsoleWindow` that is already
+invisible, so hiding it does not close the tab. The foreground invocation returns
+after handoff; the operator can then close the tab or window.
 
 ### Supervisor invariants
 
@@ -783,6 +779,12 @@ There is no `<installRoot>/dist/tray.js` candidate. The release archive carries
 only the gateway executable, `migrations/`, and `dist/dashboard`
 (`releaseEntries` in `scripts/build-release.ts`), and nothing installs a tray
 bundle into the install root, so that path could never resolve.
+
+Recovery resolves `cli.js` beside the executing tray bundle using its runtime
+directory, then starts `tray --headless --no-open` with the gateway's existing
+port. The gateway data directory is separate from the npm package and contains
+no launcher entry. A gateway executable cannot replace the launcher because it
+does not publish the control handshake.
 
 A missing bundle produces an explicit "the tray bundle is missing …" message
 naming every path looked at, instead of a console that hides itself and waits

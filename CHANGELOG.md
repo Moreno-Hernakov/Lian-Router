@@ -1,13 +1,23 @@
 # Changelog
 
-## Unreleased
+## 2.4.14
 
-### Antigravity Gemini 3.8 Flash routes use the live deployment IDs
+### Antigravity model fetches use the account's live roster
 
-The low, medium, and high variants now keep the exact IDs returned by the
-account's `fetchAvailableModels` catalog. Appending `(low)`, `(medium)`, or
-`(high)` selected nonexistent deployments and returned upstream HTTP 404.
-The bare `gemini-3.8-flash` alias still selects the medium variant.
+Hydrogen requests now use exact deployment IDs, including the default `gemini-4-hydrogen-high`;
+they no longer append effort suffixes that the service does not recognize. Fetch models preserves
+the account's enabled deployment IDs and metadata, filters disabled deployments, and replaces stale
+automatically managed rows. Manual rows and their enabled state remain operator-owned, and the live
+roster is retained across restarts. The bundled catalog remains the first-run fallback.
+
+### Windows tray keeps the whole local stack alive
+
+Hide to Tray now waits for a detached owner to publish its control handshake,
+keep the tray alive, and pass database-backed readiness before returning to the
+terminal. PostgreSQL starts through `pg_ctl` outside the foreground console;
+the launcher waits for the starter's exit without waiting on pipe handles
+inherited by the postmaster. Tray recovery resolves the sibling npm `cli.js`
+entry and restores the original gateway port.
 
 ### Restricted console pages can recheck access
 
@@ -15,6 +25,17 @@ The Access Restricted screen now links back through the normal session guard.
 After a lockout expires or local dependencies recover, users can check access
 again without editing a stale `/console/banned` URL. Authentication and lockout
 checks remain enforced by the server.
+
+### Captured prompts and Windows launcher types
+
+Owner-only shared-key activity now extracts captured prompts from the request
+inside the payload envelope. Public activity still omits prompts, and turning
+capture off hides them from owner detail. Windows tray pointer declarations now
+accept addresses returned by Bun's `ptr()` alongside buffers and null.
+
+Release checks also compare migrated database columns and foreign keys with the
+canonical schema, freeze time-dependent expiry fixtures, and use the configured
+client-version fallback instead of a stale hardcoded version.
 
 ## 2.4.13
 

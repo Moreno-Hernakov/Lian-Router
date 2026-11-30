@@ -119,7 +119,7 @@ export async function buildProductionDeps(): Promise<ProductionDeps> {
   startIdentityVersionRefresh();
   await registerByokProviders(registry, db, ssrfPolicy);
   const bundledCatalog = await bundledModelCatalog(registry);
-  await seedBundledModels(db, bundledCatalog.modelsByProvider);
+  await seedBundledModels(db, bundledCatalog.modelsByProvider, registry);
   // Single-password console mode owns its account row. Provisioning it here —
   // before the listener accepts a login — means the row a login reads can never
   // be missing on a fresh database, and a rotated environment password is

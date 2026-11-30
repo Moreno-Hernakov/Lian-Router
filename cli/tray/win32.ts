@@ -142,8 +142,8 @@ function openGdi32() {
   } as const);
 }
 
-/** An argument position declared `ptr` in the FFI table: a buffer, or null. */
-type PtrArg = NodeJS.TypedArray | null;
+/** A `ptr` argument accepts a buffer, an address produced by `ptr()`, or null. */
+type PtrArg = NodeJS.TypedArray | Pointer | null;
 
 /**
  * An argument position declared `u64`: a handle.

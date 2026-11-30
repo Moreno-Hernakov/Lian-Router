@@ -8,7 +8,7 @@
  *   fallback keeps the flow working offline).
  * - `getAntigravityUserAgent()`: full `antigravity/hub/<version>` string.
  * - `ANTIGRAVITY_MODEL_WIRE_PROFILES` / `getAntigravityModelWireProfile()`:
- *   per-wire-id `maxOutputTokens` (and optional `labels.model_enum`)
+ *   per-wire-id `maxOutputTokens`
  *   the backend enforces. Claude SKUs cap at 64000 regardless of the
  *   thinking budget; Gemini SKUs accept the discovered cap.
  * - `applySkipThoughtSignatureBypass()`: on Gemini 3+ turns, the first
@@ -156,7 +156,6 @@ export const ANTIGRAVITY_ONBOARDING_METADATA = Object.freeze({
 // Per-wire-id request constants
 
 interface AntigravityModelWireProfile {
-  readonly modelEnum?: string;
   readonly maxOutputTokens: number;
 }
 
@@ -165,8 +164,8 @@ interface AntigravityModelWireProfile {
  * `antigravity/hub` client). Claude on `daily-cloudcode-pa` rejects
  * `maxOutputTokens > 64000` with a `400 Request contains an invalid argument`
  * regardless of the thinking budget; Gemini SKUs accept their discovered
- * output ceiling. Keyed by the routed upstream wire id (post effort-routing),
- * not the collapsed logical id. Missing entry = pass the request's own
+ * output ceiling. Keyed by the exact routed upstream deployment ID.
+ * Missing entry = pass the request's own
  * `maxOutputTokens` through unmodified.
  */
 const ANTIGRAVITY_MODEL_WIRE_PROFILES: Readonly<
@@ -175,63 +174,20 @@ const ANTIGRAVITY_MODEL_WIRE_PROFILES: Readonly<
   // Anthropic on Antigravity caps at 64000 output tokens.
   "claude-opus-4-6-thinking": { maxOutputTokens: 64000 },
   "claude-sonnet-4-6": { maxOutputTokens: 64000 },
-  "claude-sonnet-5-5-high(high)": { maxOutputTokens: 64000 },
-  "claude-sonnet-5-5-medium(medium)": { maxOutputTokens: 64000 },
-  "claude-sonnet-5-5-low(low)": { maxOutputTokens: 64000 },
-  "claude-opus-5-5-high(high)": { maxOutputTokens: 64000 },
-  "claude-opus-5-5-medium(medium)": { maxOutputTokens: 64000 },
-  "claude-opus-5-5-low(low)": { maxOutputTokens: 64000 },
-  "claude-sonnet-5-5-max(max)": { maxOutputTokens: 64000 },
-  "claude-opus-5-5-max(max)": { maxOutputTokens: 64000 },
-  // Gemini 4 effort-routed wire ids.
-  "gemini-4-hydrogen-xhigh(xhigh)": { maxOutputTokens: 65536 },
-  "gemini-4-hydrogen-high(high)": { maxOutputTokens: 65536 },
-  "gemini-4-hydrogen-medium(medium)": { maxOutputTokens: 65536 },
-  "gemini-4-hydrogen-low(low)": { maxOutputTokens: 65536 },
-  "gemini-4-carbon-high(high)": { maxOutputTokens: 65536 },
-  "gemini-4-carbon-medium(medium)": { maxOutputTokens: 65536 },
-  "gemini-4-carbon-low(low)": { maxOutputTokens: 65536 },
-  "gemini-4-argon-high(high)": { maxOutputTokens: 65536 },
-  "gemini-4-argon-medium(medium)": { maxOutputTokens: 65536 },
-  "gemini-4-argon-low(low)": { maxOutputTokens: 65536 },
-  "gemini-4-neon-xhigh(xhigh)": { maxOutputTokens: 65536 },
-  "gemini-4-neon-high(high)": { maxOutputTokens: 65536 },
-  "gemini-4-neon-medium(medium)": { maxOutputTokens: 65536 },
-  "gemini-4-neon-low(low)": { maxOutputTokens: 65536 },
-  // Gemini effort-routed wire ids (real deployment names).
-  "gemini-3.5-flash-extra-low": {
-    modelEnum: "MODEL_PLACEHOLDER_M187",
-    maxOutputTokens: 65536,
-  },
-  "gemini-3.5-flash-low": {
-    modelEnum: "MODEL_PLACEHOLDER_M20",
-    maxOutputTokens: 65536,
-  },
-  // Gemini 3.6/3.7 flash use a shared `-tiered(<effort>)` deployment.
-  "gemini-3.6-flash-tiered(low)": { maxOutputTokens: 65536 },
-  "gemini-3.6-flash-tiered(medium)": { maxOutputTokens: 65536 },
-  "gemini-3.6-flash-tiered(high)": { maxOutputTokens: 65536 },
-  "gemini-3.7-flash-tiered(low)": { maxOutputTokens: 65536 },
-  "gemini-3.7-flash-tiered(medium)": { maxOutputTokens: 65536 },
-  "gemini-3.7-flash-tiered(high)": { maxOutputTokens: 65536 },
-  // The live roster uses bare per-effort IDs; parenthesized variants return 404.
+  // Live Gemini deployments include their effort in the ID itself.
+  "gemini-4-hydrogen-low": { maxOutputTokens: 262144 },
+  "gemini-4-hydrogen-medium": { maxOutputTokens: 262144 },
+  "gemini-4-hydrogen-high": { maxOutputTokens: 262144 },
+  "gemini-4-hydrogen-xhigh": { maxOutputTokens: 262144 },
+  "gemini-4-hydrogen-tiered-high": { maxOutputTokens: 262144 },
+  "gemini-4-hydrogen-tiered-xhigh": { maxOutputTokens: 262144 },
+  "gemini-4-hydrogen-sonar": { maxOutputTokens: 65536 },
   "gemini-3.8-flash-low": { maxOutputTokens: 65536 },
   "gemini-3.8-flash-medium": { maxOutputTokens: 65536 },
   "gemini-3.8-flash-high": { maxOutputTokens: 65536 },
-  "gemini-3-flash-agent": {
-    modelEnum: "MODEL_PLACEHOLDER_M132",
-    maxOutputTokens: 65536,
-  },
-  "gemini-3.1-pro-low": {
-    modelEnum: "MODEL_PLACEHOLDER_M36",
-    maxOutputTokens: 65535,
-  },
-  "gemini-pro-agent": {
-    modelEnum: "MODEL_PLACEHOLDER_M16",
-    maxOutputTokens: 65535,
-  },
-  // Gemini 3 Pro image: fixed output cap matches catalog row.
-  "gemini-3-pro-image": { maxOutputTokens: 64000 },
+  "gemini-3.8-flash-tiered": { maxOutputTokens: 65536 },
+  "gemini-3.1-flash-image": { maxOutputTokens: 65536 },
+  "gpt-oss-120b-medium": { maxOutputTokens: 32768 },
 });
 
 export function getAntigravityModelWireProfile(
@@ -240,77 +196,16 @@ export function getAntigravityModelWireProfile(
   return ANTIGRAVITY_MODEL_WIRE_PROFILES[wireModelId];
 }
 
-/**
- * Collapses logical/display model ids to the upstream deployment ("wire")
- * ids actually accepted by `daily-cloudcode-pa`. The console keeps the
- * friendly logical id on screen; every upstream request resolves through
- * this mapping so deployment names stay out of the catalog UI. Ids without
- * a mapping are already valid wire ids and pass through unchanged.
- */
+const ANTIGRAVITY_MODEL_DEFAULTS: Readonly<Record<string, string>> = {
+  "claude-opus-4-6": "claude-opus-4-6-thinking",
+  "gemini-4-hydrogen": "gemini-4-hydrogen-high",
+  "gemini-3.8-flash": "gemini-3.8-flash-medium",
+  "gpt-oss-120b": "gpt-oss-120b-medium",
+};
+
+/** Resolves friendly defaults; exact upstream deployment IDs pass through. */
 export function antigravityWireModelId(modelId: string): string {
-  if (modelId === "claude-opus-4-6") return "claude-opus-4-6-thinking";
-  if (modelId === "gemini-3.1-pro" || modelId === "gemini-3.1-pro-high") {
-    return "gemini-pro-agent";
-  }
-  if (modelId === "gemini-3.5-flash") return "gemini-3.5-flash-extra-low";
-  // Gemini 4 / 3.1-pro effort tiers: each is its own deployment name upstream,
-  // carrying the effort as a `(effort)` suffix. The bare `-high` spelling is a
-  // distinct id, not a collapse of the bare family id.
-  if (modelId === "gemini-4-argon-high") return "gemini-4-argon-high(high)";
-  if (modelId === "gemini-3.1-pro-low") return "gemini-3.1-pro-low(low)";
-  // Claude 5.5 on Antigravity: the bare id rides the high tier, and each
-  // effort tier is a separate deployment.
-  // The bare family id rides the MEDIUM tier, which is what 9router resolves and
-  // what its own test pins (`claude-sonnet-5-5` -> `claude-sonnet-5-5-medium(medium)`).
-  // It rode `-high` here, so a client asking for the family default silently got
-  // the most expensive tier.
-  if (modelId === "claude-sonnet-5-5") return "claude-sonnet-5-5-medium(medium)";
-  if (modelId === "claude-sonnet-5-5-max") return "claude-sonnet-5-5-max(max)";
-  if (modelId === "claude-sonnet-5-5-high") return "claude-sonnet-5-5-high(high)";
-  if (modelId === "claude-sonnet-5-5-medium") return "claude-sonnet-5-5-medium(medium)";
-  if (modelId === "claude-sonnet-5-5-low") return "claude-sonnet-5-5-low(low)";
-  if (modelId === "claude-opus-5-5") return "claude-opus-5-5-medium(medium)";
-  if (modelId === "claude-opus-5-5-max") return "claude-opus-5-5-max(max)";
-  if (modelId === "claude-opus-5-5-high") return "claude-opus-5-5-high(high)";
-  if (modelId === "claude-opus-5-5-medium") return "claude-opus-5-5-medium(medium)";
-  if (modelId === "claude-opus-5-5-low") return "claude-opus-5-5-low(low)";
-  // Gemini 4 families (hydrogen / carbon / argon / neon) from the 9router
-  // registry: each tier is a separate `(<effort>)` deployment, and the bare
-  // family id resolves to the high tier there. `xhigh` exists only on hydrogen
-  // and neon, matching upstream's published roster.
-  if (modelId === "gemini-4-hydrogen") return "gemini-4-hydrogen-high(high)";
-  if (modelId === "gemini-4-hydrogen-xhigh") return "gemini-4-hydrogen-xhigh(xhigh)";
-  if (modelId === "gemini-4-hydrogen-high") return "gemini-4-hydrogen-high(high)";
-  if (modelId === "gemini-4-hydrogen-medium") return "gemini-4-hydrogen-medium(medium)";
-  if (modelId === "gemini-4-hydrogen-low") return "gemini-4-hydrogen-low(low)";
-  if (modelId === "gemini-4-carbon") return "gemini-4-carbon-high(high)";
-  if (modelId === "gemini-4-carbon-high") return "gemini-4-carbon-high(high)";
-  if (modelId === "gemini-4-carbon-medium") return "gemini-4-carbon-medium(medium)";
-  if (modelId === "gemini-4-carbon-low") return "gemini-4-carbon-low(low)";
-  if (modelId === "gemini-4-argon") return "gemini-4-argon-high(high)";
-  if (modelId === "gemini-4-argon-medium") return "gemini-4-argon-medium(medium)";
-  if (modelId === "gemini-4-argon-low") return "gemini-4-argon-low(low)";
-  if (modelId === "gemini-4-neon") return "gemini-4-neon-high(high)";
-  if (modelId === "gemini-4-neon-xhigh") return "gemini-4-neon-xhigh(xhigh)";
-  if (modelId === "gemini-4-neon-high") return "gemini-4-neon-high(high)";
-  if (modelId === "gemini-4-neon-medium") return "gemini-4-neon-medium(medium)";
-  if (modelId === "gemini-4-neon-low") return "gemini-4-neon-low(low)";
-  // Gemini 3.6/3.7 flash: effort routed through the `-tiered(<effort>)` deployment
-  // (captured from the 9Router production catalog; matches what the Antigravity
-  // IDE sends when the user picks a thinking budget). Logical bare id defaults
-  // to the low effort, which is the cheapest usable tier.
-  if (modelId === "gemini-3.6-flash") return "gemini-3.6-flash-tiered(low)";
-  if (modelId === "gemini-3.6-flash-low") return "gemini-3.6-flash-tiered(low)";
-  if (modelId === "gemini-3.6-flash-medium") return "gemini-3.6-flash-tiered(medium)";
-  if (modelId === "gemini-3.6-flash-high") return "gemini-3.6-flash-tiered(high)";
-  if (modelId === "gemini-3.7-flash") return "gemini-3.7-flash-tiered(low)";
-  if (modelId === "gemini-3.7-flash-low") return "gemini-3.7-flash-tiered(low)";
-  if (modelId === "gemini-3.7-flash-medium") return "gemini-3.7-flash-tiered(medium)";
-  if (modelId === "gemini-3.7-flash-high") return "gemini-3.7-flash-tiered(high)";
-  // Gemini 3.8's effort is already part of its live deployment ID.
-  if (modelId === "gemini-3.8-flash") return "gemini-3.8-flash-medium";
-  if (modelId === "gpt-oss-120b") return "gpt-oss-120b-medium";
-  return modelId;
+  return ANTIGRAVITY_MODEL_DEFAULTS[modelId] ?? modelId;
 }
 
 // Model discovery (`v1internal:fetchAvailableModels`) — live catalog.
@@ -322,34 +217,6 @@ const ANTIGRAVITY_DEFAULT_CONTEXT_WINDOW = 200_000;
 const ANTIGRAVITY_DEFAULT_MAX_OUTPUT_TOKENS = 64_000;
 const ANTIGRAVITY_GENERATE_PATH = "/v1internal:generateContent";
 
-/** Internal/dead wire ids excluded from the discovered catalog. */
-const ANTIGRAVITY_DISCOVERY_DENYLIST: Readonly<Record<string, true>> = {
-  chat_20706: true,
-  chat_23310: true,
-  "gemini-2.5-pro": true,
-};
-
-/**
- * Collapses effort-routed wire ids back to their logical catalog id so the
- * console shows one friendly name per effort family. `antigravityWireModelId`
- * is the inverse: it resolves the logical id to a live wire deployment at
- * dispatch time. Unmapped ids are already logical ids and pass through.
- */
-function collapseAntigravityVariant(modelId: string): string {
-  // Gemini 4 effort tiers collapse onto their bare family id so the console
-  // lists one row per family; the tier itself is preserved by the wire mapping.
-  modelId = modelId.replace(/^gemini-4-(hydrogen|carbon|argon|neon)-(xhigh|high|medium|low)$/, "gemini-4-$1");
-  if (modelId === "claude-opus-4-6-thinking") return "claude-opus-4-6";
-  if (modelId === "gemini-pro-agent") return "gemini-3.1-pro";
-  if (modelId === "gemini-3-flash-agent") return "gemini-3.5-flash";
-  // Strip `(effort)` suffix first (3.6/3.7-tiered and 3.8 dedicated deployments
-  // both carry it live), then the `-tiered`/`-agent`/`-extra-low`/`-low`/
-  // `-medium`/`-high` suffix the console surfaces as separate rows.
-  return modelId
-    .replace(/\((?:extra-low|low|medium|high)\)$/, "")
-    .replace(/-(?:extra-low|low|medium|high|tiered|agent)$/, "");
-}
-
 interface AntigravityDiscoveryModel {
   readonly displayName?: unknown;
   readonly maxTokens?: unknown;
@@ -357,6 +224,7 @@ interface AntigravityDiscoveryModel {
   readonly supportsThinking?: unknown;
   readonly supportsImages?: unknown;
   readonly isInternal?: unknown;
+  readonly disabled?: unknown;
 }
 
 function positiveAntigravityInt(value: unknown, fallback: number): number {
@@ -369,19 +237,18 @@ function normalizeAntigravityDiscoveryModels(
   value: unknown,
 ): readonly ModelDefinition[] | null {
   if (!isRecord(value) || !isRecord(value["models"])) return null;
-  const byId = new Map<string, ModelDefinition>();
+  const models = new Map<string, ModelDefinition>();
   for (const [wireId, raw] of Object.entries(value["models"])) {
     if (
-      ANTIGRAVITY_DISCOVERY_DENYLIST[wireId] === true ||
       !isRecord(raw) ||
-      raw["isInternal"] === true
+      raw["isInternal"] === true ||
+      raw["disabled"] === true
     ) {
       continue;
     }
     const model = raw as AntigravityDiscoveryModel;
-    const logicalId = collapseAntigravityVariant(wireId);
     const definition: ModelDefinition = {
-      modelId: logicalId,
+      modelId: wireId,
       wireFamily: "chat",
       endpointPath: ANTIGRAVITY_GENERATE_PATH,
       contextLimit: positiveAntigravityInt(
@@ -392,21 +259,22 @@ function normalizeAntigravityDiscoveryModels(
         model.maxOutputTokens,
         ANTIGRAVITY_DEFAULT_MAX_OUTPUT_TOKENS,
       ),
-      modalities: { input: ["text", "image"], output: ["text"] },
+      modalities: { input: model.supportsImages === true ? ["text", "image"] : ["text"], output: ["text"] },
       reasoning: model.supportsThinking === true,
       toolCall: true,
       webSearch: false,
-      cost: modelsDevCatalog.costFor("antigravity", logicalId),
+      cost: modelsDevCatalog.costFor("antigravity", wireId),
     };
-    const existing = byId.get(logicalId);
-    if (
-      existing === undefined ||
-      (definition.contextLimit ?? 0) > (existing.contextLimit ?? 0)
-    ) {
-      byId.set(logicalId, definition);
+    models.set(wireId, definition);
+  }
+  // Keep friendly defaults only while their exact deployment is available.
+  for (const [alias, wireId] of Object.entries(ANTIGRAVITY_MODEL_DEFAULTS)) {
+    const target = models.get(wireId);
+    if (target !== undefined && !models.has(alias)) {
+      models.set(alias, { ...target, modelId: alias });
     }
   }
-  return [...byId.values()].sort((left, right) =>
+  return [...models.values()].sort((left, right) =>
     left.modelId.localeCompare(right.modelId),
   );
 }

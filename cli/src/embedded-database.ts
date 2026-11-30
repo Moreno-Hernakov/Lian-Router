@@ -13,9 +13,9 @@
  *
  * Two lifecycle facts drive the shape here:
  *
- * 1. The cluster is a child of this process. `EmbeddedPostgres` spawns the
- *    postmaster itself, so one Ctrl-C unwinds both, and a launcher that dies
- *    hard leaves an orphan the next run reaps through `pg_ctl stop`.
+ * 1. `pg_ctl` starts the postmaster without inheriting the terminal's console.
+ *    The launcher still owns explicit shutdown; closing a terminal must not
+ *    deliver a console-close signal to PostgreSQL's worker processes.
  * 2. The binaries are optional dependencies of `embedded-postgres`, resolved by
  *    platform at runtime. That is why the import is dynamic and the failure is
  *    reported as advice instead of a stack trace: an unsupported platform, or a
@@ -23,8 +23,9 @@
  */
 
 import { spawn } from "node:child_process";
-import { existsSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import type EmbeddedPostgresClient from "embedded-postgres";
 
 /** Port the embedded cluster listens on. */
@@ -104,8 +105,10 @@ async function resolvePlatformBinary(): Promise<{ dir: string } | undefined> {
     const resolved = import.meta.resolve(packageName);
     // The package root is the directory holding `native/`; `resolve` gives the
     // entry module, so walk up to the package directory that owns it.
-    const entryPath = resolved.startsWith("file:") ? new URL(resolved).pathname : resolved;
-    const index = entryPath.lastIndexOf(`${packageName.replace("/", "/")}`);
+    const entryPath = resolved.startsWith("file:")
+      ? fileURLToPath(resolved).replaceAll("\\", "/")
+      : resolved;
+    const index = entryPath.lastIndexOf(packageName);
     if (index === -1) {
       return undefined;
     }
@@ -161,32 +164,35 @@ async function portIsBusy(port: number): Promise<boolean> {
   }
 }
 
-/** Stops a postmaster this process did not start. Never throws. */
-async function stopOrphanCluster(databaseDir: string): Promise<boolean> {
-  const dataDirectory = databaseDir;
-  if (!existsSync(join(dataDirectory, "PG_VERSION"))) {
-    return false;
-  }
-  const binary = await resolvePlatformBinary();
-  if (binary === undefined) {
-    return false;
-  }
-  const pgCtl = join(
-    binary.dir,
-    "native",
-    "bin",
-    process.platform === "win32" ? "pg_ctl.exe" : "pg_ctl",
-  );
-  if (!existsSync(pgCtl)) {
-    return false;
-  }
-  const { promise, resolve: settle } = Promise.withResolvers<boolean>();
-  const child = spawn(pgCtl, ["stop", "-D", dataDirectory, "-m", "fast", "-w"], {
-    stdio: "ignore",
+async function runPgCtl(pgCtl: string, args: readonly string[]): Promise<void> {
+  const { promise, resolve, reject } = Promise.withResolvers<void>();
+  const child = spawn(pgCtl, [...args], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+  let output = "";
+  child.stdout.on("data", (chunk: Buffer) => { output += chunk.toString(); });
+  child.stderr.on("data", (chunk: Buffer) => { output += chunk.toString(); });
+  child.once("error", reject);
+  // The postmaster can inherit these handles after pg_ctl has exited on Windows.
+  // Waiting for `close` would wait for PostgreSQL itself to stop.
+  child.once("exit", (code) => {
+    child.stdout.destroy();
+    child.stderr.destroy();
+    if (code === 0) resolve();
+    else reject(new EmbeddedDatabaseUnavailableError(`pg_ctl exited with ${code}: ${output.trim()}`));
   });
-  child.once("error", () => settle(false));
-  child.once("exit", (code) => settle(code === 0));
-  return await promise;
+  return promise;
+}
+
+async function stopOrphanCluster(databaseDir: string): Promise<boolean> {
+  if (!existsSync(join(databaseDir, "postmaster.pid"))) return false;
+  const binary = await resolvePlatformBinary();
+  if (binary === undefined) return false;
+  try {
+    await runPgCtl(join(binary.dir, "native", "bin", process.platform === "win32" ? "pg_ctl.exe" : "pg_ctl"),
+      ["stop", "-D", databaseDir, "-m", "fast", "-w", "-t", "15"]);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -267,11 +273,22 @@ export async function startEmbeddedDatabase(
     }
   }
 
-  await server.start();
+  const pgCtl = join(binary.dir, "native", "bin", process.platform === "win32" ? "pg_ctl.exe" : "pg_ctl");
+  const logDir = join(options.installRoot, "logs");
+  mkdirSync(logDir, { recursive: true });
+  await runPgCtl(pgCtl, ["start", "-D", databaseDir, "-o", `-p ${port} -h 127.0.0.1`,
+    "-l", join(logDir, "pg.log"), "-w", "-t", "30"]);
+  const client = server.getPgClient("postgres", "127.0.0.1");
   try {
-    await server.createDatabase(EMBEDDED_DATABASE_NAME);
-  } catch {
-    // Present on every run after the first.
+    await client.connect();
+    await client.query(`CREATE DATABASE "${EMBEDDED_DATABASE_NAME}"`);
+  } catch (error) {
+    if (typeof error !== "object" || error === null || !("code" in error) || error.code !== "42P04") {
+      await runPgCtl(pgCtl, ["stop", "-D", databaseDir, "-m", "fast", "-w", "-t", "15"]);
+      throw error;
+    }
+  } finally {
+    await client.end();
   }
 
   const url = embeddedDatabaseUrl(port);
@@ -280,11 +297,7 @@ export async function startEmbeddedDatabase(
     url,
     port,
     stop(): Promise<void> {
-      stopping ??= server
-        .stop()
-        // A postmaster already gone is the state this function exists to reach,
-        // so an error here is not worth failing a launcher shutdown over.
-        .catch(() => undefined);
+      stopping ??= runPgCtl(pgCtl, ["stop", "-D", databaseDir, "-m", "fast", "-w", "-t", "15"]);
       return stopping;
     },
   };

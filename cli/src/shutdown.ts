@@ -18,7 +18,7 @@
 import { spawn } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { resolveControlFile, resolvePidFile } from "./paths";
+import { moduleDir, resolveControlFile, resolvePidFile } from "./paths";
 /** Everything shutdown needs from a running session. */
 export interface ShutdownTarget {
   readonly installRoot: string;
@@ -80,10 +80,14 @@ export async function shutdownSessionFiles(target: ShutdownTarget): Promise<void
   }
 }
 
-/** The launcher entry that survives a closed console: `dist/cli.js`. */
-export function resolveHeadlessEntry(installRoot: string): string | undefined {
-  const candidate = join(installRoot, "dist", "cli.js");
-  return existsSync(candidate) ? candidate : undefined;
+/** Resolves the launcher package rather than assuming it lives beside gateway data. */
+export function resolveHeadlessEntry(installRoot: string, bundleDir: string = moduleDir): string | undefined {
+  const candidates = [
+    join(bundleDir, "cli.js"),
+    join(bundleDir, "main.ts"),
+    join(installRoot, "dist", "cli.js"),
+  ];
+  return candidates.find((candidate) => existsSync(candidate));
 }
 
 export interface ShutdownRegistration {

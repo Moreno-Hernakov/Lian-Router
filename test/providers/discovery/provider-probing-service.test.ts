@@ -1,13 +1,20 @@
-import { describe, expect, test } from "bun:test";
-import { GatewayError } from "../../../src/transport/gateway-error";
-import { mapUpstreamHttpError } from "../../../src/transport/failure-policy";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { randomUUID } from "node:crypto";
+import { eq } from "drizzle-orm";
+import { getDb, type LianRouterDatabase } from "../../../src/persistence/postgres";
 import { encryptCredential } from "../../../src/security/crypto";
 import { models, networkPools, providerAccounts, providers } from "../../../src/persistence/schema";
 import { createProviderProbingServiceForTests } from "../../../src/providers/discovery/probing-service";
+import { GatewayError } from "../../../src/transport/gateway-error";
+import { mapUpstreamHttpError } from "../../../src/transport/failure-policy";
 import type { ProbeDispatchRequest } from "../../../src/providers/discovery/probe-dispatch";
 import { applyDiscoveredWire, constrainWireFamily, resolveDiscoveredWire, staticEndpointForWire, supportedWireFamiliesForProvider } from "../../../src/providers/discovery/probe-wire";
 import { CLINE_MODELS } from "../../../src/providers/integrations/cline/cline";
 import { createDefaultProviderRegistry } from "../../../src/providers/default-registry";
+import { defineModel } from "../../../src/providers/model-definition";
+import { ProviderRegistry, parseCustomProviderId } from "../../../src/providers/provider-registry";
+import { seedBundledModels } from "../../../src/providers/operations/provider-catalog-seeder";
+import { dbDescribe } from "../../helpers/db-gate";
 import { NetworkPoolSelector } from "../../../src/network/pool/selector";
 import { ProxyConnectError } from "../../../src/network/pool/agent";
 
@@ -50,6 +57,7 @@ function probingService(db: unknown, overrides: Record<string, unknown> = {}) {
     ...overrides,
   });
 }
+
 
 describe("ProviderProbingService discovery hardening", () => {
   test("syncModels throws a typed error when no usable account exists", async () => {
@@ -1080,12 +1088,87 @@ describe("ProviderProbingService discovery hardening", () => {
     expect(dialed.some((url) => url.includes("/chat/completions"))).toBe(true);
   });
 
-
   test("registry exposes discovery capabilities for wired providers", async () => {
     const registry = createDefaultProviderRegistry();
     for (const providerId of ["openai", "cloudflare", "gemini", "openrouter", "zai"]) {
       expect(await registry.resolveModelDiscovery(providerId)).toBeDefined();
     }
+  });
+});
+
+dbDescribe("provider model catalog replacement", () => {
+  const providerId = parseCustomProviderId(`sync-roster-${randomUUID().slice(0, 8)}`);
+  const accountId = randomUUID();
+  const endpointPath = "/v1internal:generateContent";
+  let db: LianRouterDatabase;
+
+  beforeAll(async () => {
+    db = getDb();
+    await db.insert(providers).values({ id: providerId, requiresAccount: true, baseUrl: "https://antigravity.test" });
+    await db.insert(providerAccounts).values({
+      id: accountId,
+      providerId,
+      label: "discovery fixture",
+      credentialKind: "oauth",
+      credentialCiphertext: encryptCredential("roster-discovery-token"),
+    });
+    await db.insert(models).values([
+      { providerId, modelId: "removed-builtin", wireFamily: "chat", endpointPath, source: "builtin", enabled: true },
+      { providerId, modelId: "removed-discovered", wireFamily: "chat", endpointPath, source: "discovered", enabled: true },
+      { providerId, modelId: "manual-model", wireFamily: "chat", endpointPath, source: "manual", enabled: false },
+    ]);
+  });
+
+  afterAll(async () => {
+    if (db) await db.delete(providers).where(eq(providers.id, providerId));
+  });
+
+  test("replaces stale automatic rows, preserves manual state, and survives builtin seeding", async () => {
+    let availableModels: readonly ReturnType<typeof defineModel>[] = [
+      defineModel({ id: "live-model", wireFamily: "chat", endpoint: endpointPath, ctx: 96_000, out: 12_000, reasoning: true }),
+      defineModel({ id: "manual-model", wireFamily: "chat", endpoint: endpointPath, ctx: 64_000, out: 8_000, reasoning: true }),
+    ];
+    let failDiscovery = false;
+    const registry = new ProviderRegistry();
+    registry.register({
+      provider_id: providerId,
+      load: async () => ({ provider_id: providerId } as never),
+      modelDiscoveryMode: "replace",
+      loadModelDiscovery: async () => async () => {
+        if (failDiscovery) throw new Error("upstream unavailable");
+        return availableModels;
+      },
+    });
+    const probing = createProviderProbingServiceForTests({
+      db,
+      providerRegistry: registry,
+      bundledModelCatalog: new Map([[providerId, [defineModel({ id: "removed-builtin", endpoint: endpointPath })]]]),
+      outboundFetchFor: () => (async () => Response.json({})) as never,
+    });
+
+    const result = await probing.syncModels(randomUUID(), providerId);
+    expect(result.synced).toBe(1);
+    let catalog = await db.select().from(models).where(eq(models.providerId, providerId));
+    expect(catalog.map((row) => [row.modelId, row.source, row.enabled]).sort()).toEqual([
+      ["live-model", "discovered", true],
+      ["manual-model", "manual", false],
+    ]);
+    expect(catalog.find((row) => row.modelId === "live-model")).toMatchObject({
+      contextLimit: 96_000, outputLimit: 12_000, reasoning: true,
+    });
+
+    await seedBundledModels(db, new Map([[providerId, [defineModel({ id: "removed-builtin", endpoint: endpointPath })]]]), registry);
+    catalog = await db.select().from(models).where(eq(models.providerId, providerId));
+    expect(catalog.map((row) => row.modelId).sort()).toEqual(["live-model", "manual-model"]);
+    availableModels = [];
+    await expect(probing.syncModels(randomUUID(), providerId)).rejects.toBeInstanceOf(GatewayError);
+    failDiscovery = true;
+    await expect(probing.syncModels(randomUUID(), providerId)).rejects.toBeInstanceOf(GatewayError);
+    catalog = await db.select().from(models).where(eq(models.providerId, providerId));
+    expect(catalog.map((row) => [row.modelId, row.source, row.enabled]).sort()).toEqual([
+      ["live-model", "discovered", true],
+      ["manual-model", "manual", false],
+    ]);
   });
 });
 
