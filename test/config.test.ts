@@ -8,6 +8,7 @@ import {
   requireEncryptionKeyEnv,
   requirePublicOrigin,
   resolveDashboardDist,
+  resolveHost,
   resolveFallbackRetryBaseMs,
   resolveFallbackRetryCapMs,
   resolveOpenCodeFtBaseUrl,
@@ -53,6 +54,15 @@ describe("HTTP listener + dashboard runtime", () => {
   test("resolveDashboardDist uses the compiled dashboard default", () => {
     withEnvironment("DASHBOARD_DIST", undefined, () => {
       expect(resolveDashboardDist()).toBe("./dist/dashboard");
+    });
+  });
+
+  test("resolveHost binds every interface by default and honors the override", () => {
+    withEnvironment("LIANROUTER_HOST", undefined, () => {
+      expect(resolveHost()).toBe("0.0.0.0");
+    });
+    withEnvironment("LIANROUTER_HOST", "127.0.0.1", () => {
+      expect(resolveHost()).toBe("127.0.0.1");
     });
   });
 });

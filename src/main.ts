@@ -1,11 +1,12 @@
 import { createGatewayApp, createGatewayShell } from "./app";
 import { bootstrap } from "./runtime/lifecycle";
 import type { LianRouterBoot } from "./runtime/lifecycle";
-import { resolveIdleTimeout, resolveMaxBodyBytes, resolvePort } from "./config";
+import { resolveHost, resolveIdleTimeout, resolveMaxBodyBytes, resolvePort } from "./config";
 import { Manifest } from "elysia";
 import { log } from "./observability/logger";
 
 const port = resolvePort();
+const hostname = resolveHost();
 
 declare global {
   // eslint-disable-next-line no-var -- globalThis augmentation requires `var`
@@ -89,6 +90,10 @@ if (boot) {
   boot.server = app.listen(
     {
       port,
+      // Bind address: a proxy-fronted deployment pins this to the loopback
+      // address so the gateway is unreachable from the network except through
+      // the proxy. Containers keep the 0.0.0.0 default.
+      hostname,
       // Cap idle sockets so a Slowloris/keep-alive-abuse client cannot
       // pin one of the server's `maxRequestBodySize`-budgeted sockets
       // indefinitely. 60 s aligns with the DB pool idle timeout so all
@@ -103,7 +108,7 @@ if (boot) {
       maxRequestBodySize: resolveMaxBodyBytes(),
     },
     () => {
-      log.info(`LianRouter listening on :${port} (Bun ${Bun.version})`);
+      log.info(`LianRouter listening on ${hostname}:${port} (Bun ${Bun.version})`);
     },
   );
   // Started here rather than inside the dependency builder: the first tick of
