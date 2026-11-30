@@ -37,12 +37,17 @@ describe("billing attestation is never forwarded upstream", () => {
   });
 
   test("responses builder drops echoed billing blocks", () => {
+    // The Responses wire carries request-level system text in `instructions`,
+    // not as an input item, so both assertions read that field.
     const payload = canonicalToResponsesPayload(request());
+    const instructions = String(payload["instructions"] ?? "");
+    expect(instructions).toContain("real instruction");
+    expect(instructions.startsWith("x-anthropic-billing-header:")).toBe(false);
+    expect(instructions).not.toContain("x-anthropic-billing-header:");
     const input = payload["input"] as Array<Record<string, unknown>>;
     const texts = input.flatMap((item) =>
       ((item["content"] as Array<Record<string, unknown>>) ?? []).map((c) => c["text"]),
     );
-    expect(texts).toContain("real instruction");
     expect(texts.some((t) => String(t).startsWith("x-anthropic-billing-header:"))).toBe(false);
   });
 });

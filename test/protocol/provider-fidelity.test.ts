@@ -227,8 +227,42 @@ describe("F14/F21 explicit prompt-cache breakpoints", () => {
       }),
     );
     const input = payload.input as Array<Record<string, unknown>>;
-    const marked = (input[1]?.content as Array<Record<string, unknown>>)[0];
-    expect(marked?.prompt_cache_breakpoint).toEqual({ mode: "explicit" });
+    const firstText = (item: Record<string, unknown>): string | undefined =>
+      (item.content as Array<Record<string, unknown>> | undefined)?.[0]?.["text"] as
+        | string
+        | undefined;
+    const marked = input.find((item) => firstText(item) === "first");
+    expect(marked).toBeDefined();
+    expect((marked?.content as Array<Record<string, unknown>>)[0]?.prompt_cache_breakpoint).toEqual(
+      { mode: "explicit" },
+    );
+    // The newest user turn stays unmarked — the breakpoint sits one stable
+    // block back, so the cached prefix never includes the current request.
+    const newest = input.find((item) => firstText(item) === "second");
+    expect((newest?.content as Array<Record<string, unknown>>)[0]?.prompt_cache_breakpoint).toBe(
+      undefined,
+    );
+  });
+
+  test("responses payload folds system text into instructions, never a system item", () => {
+    // Gateways that re-forward a Responses body to a Codex-family backend
+    // reject `role: "system"` input items — xingchi reports it mid-stream as
+    // `bad_response_status_code: System messages are not allowed`, after
+    // deltas have already reached the client. The wire must carry system text
+    // in the top-level `instructions` field instead.
+    const payload = canonicalToResponsesPayload(
+      request({
+        source_surface: "responses",
+        system: [{ kind: "text", text: "request-level system" }],
+        messages: [
+          { role: "system", content: [{ kind: "text", text: "history system" }] },
+          { role: "user", content: [{ kind: "text", text: "hi" }] },
+        ],
+      }),
+    );
+    const input = payload.input as Array<Record<string, unknown>>;
+    expect(input.some((item) => item["role"] === "system")).toBe(false);
+    expect(payload.instructions).toBe("request-level system\n\nhistory system");
   });
 });
 

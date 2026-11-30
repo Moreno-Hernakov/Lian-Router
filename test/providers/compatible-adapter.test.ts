@@ -360,7 +360,7 @@ describe("OpenAICompatibleAdapter usage normalization", () => {
 });
 
 describe("OpenAICompatibleAdapter Responses system/instructions", () => {
-  test("serializes top-level system and instructions as leading input items", async () => {
+  test("folds top-level system into instructions and keeps developer as an input item", async () => {
     let capturedBody: Record<string, unknown> = {};
     const adapter = new OpenAICompatibleAdapter(
       baseConfig((async (_input: RequestInfo | URL, init?: RequestInit) => {
@@ -384,7 +384,12 @@ describe("OpenAICompatibleAdapter Responses system/instructions", () => {
       events.push(event);
     const input = capturedBody["input"] as Array<Record<string, unknown>>;
     expect(Array.isArray(input)).toBe(true);
-    expect(input.some((item) => item["role"] === "system")).toBe(true);
+    // Gateways that re-forward a Responses body to a Codex-family backend
+    // reject `role: "system"` input items, so the wire carries that text in
+    // `instructions` instead. The request's own `instructions` parts stay as
+    // developer items.
+    expect(input.some((item) => item["role"] === "system")).toBe(false);
+    expect(capturedBody["instructions"]).toBe("be concise");
     expect(input.some((item) => item["role"] === "developer")).toBe(true);
   });
 });
