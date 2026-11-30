@@ -1,5 +1,26 @@
 # Changelog
 
+## 2.4.18
+
+### One vendor account is one row
+
+The xingchi card listed provider accounts and vendor sessions as separate rows, so four API-key
+accounts plus four dashboard sessions read as eight against an Accounts card that said "4 total".
+`provider_accounts` is now the canonical row set: a session binds to a row by the address stored on
+that row, or by a label that exactly matches the session email. No fuzzy matching. A session nobody
+claims keeps its live balance but renders in a collapsed "Vendor sessions without an API key"
+subsection, so the default view is one row per account.
+
+### Email and password log in to the vendor dashboard
+
+The `sk-` key only authenticates inference; quota, check-in and stats live behind the dashboard
+session. The link dialog now drives the locally installed Chrome or Edge over the DevTools Protocol:
+it fills the vendor form, waits for Cloudflare Turnstile, reads the session from the vendor's own
+storage and binds it to the account. A 90-second timebox, a typed error for each failure mode, and a
+full teardown that leaves no browser process behind. Pasting a token pair stays available as the
+fallback when no browser is installed, and the captured session is stored in the same shape the
+existing accounts file uses.
+
 ## 2.4.14
 
 ### Antigravity model fetches use the account's live roster
