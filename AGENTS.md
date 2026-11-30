@@ -147,6 +147,27 @@ Do not turn research into an endless search loop.
 - Never leave a stub, fake implementation, TODO implementation, debug logging,
   or misleading placeholder in production code.
 
+## 5a. Releasing: one command, both targets
+
+A version is shipped only when the VPS **and** the local install both serve it.
+Publishing npm and creating the GitHub release is half the job; 2.4.18 was
+published while the VPS kept serving 2.4.17 and the local launcher kept the
+previous binary, and nothing failed.
+
+```bash
+bun run deploy:release -- <version>          # build → publish → release → VPS → local → verify
+bun run deploy:release -- <version> --dry-run
+```
+
+`scripts/ops-deploy-release.ts` performs the whole chain and exits non-zero
+unless both hosts answer `/health`, serve the two xingchi quota routes, and
+serve a dashboard asset containing the release's UI marker. Every step checks
+before acting, so a re-run resumes instead of republishing. The script header
+documents the host assumptions (ssh alias `lianrouter`, the VPS clone and
+install roots, npm/gh auth).
+
+Do not hand-run `npm publish` + `gh release create` and call it shipped.
+
 ## 6. Mandatory clean-cutover rule: no aliases for new features
 
 This repository requires real integration, not a compatibility-looking patch.
