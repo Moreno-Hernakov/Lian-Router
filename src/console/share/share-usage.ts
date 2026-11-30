@@ -10,6 +10,7 @@ import {
 } from "../../observability/payload-store";
 import { apiKeys, telemetryEvents, telemetryPayloads, telemetryUsageTotals } from "../../persistence/schema";
 import { shouldMaskClientIp } from "../shared/ip-privacy";
+import { isRecord } from "../../protocol/primitives";
 import { extractPromptText, type ExtractedPrompt } from "./share-prompts";
 
 /**
@@ -203,7 +204,7 @@ async function readSharedKeyPrompts(
   frames.forEach((frame, index) => {
     const requestId = linked[index]?.requestId;
     if (requestId === undefined) return;
-    const prompt = extractPromptText(frame);
+    const prompt = extractPromptText(isRecord(frame) ? frame["request_body"] : undefined);
     if (prompt !== undefined) promptByRequest.set(requestId, prompt);
   });
   return promptByRequest;

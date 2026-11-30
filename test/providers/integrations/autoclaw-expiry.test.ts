@@ -4,8 +4,8 @@ import {
   fetchAutoClawLedger,
 } from "../../../src/providers/integrations/autoclaw/autoclaw-credits";
 
-/** Fixed "now": 2026-11-23T00:00:00Z. */
-const NOW = 1_795_392_000_000;
+/** Per-run "now": offsets stay relative to the clock the code reads. */
+const NOW = Date.now();
 const day = (offset: number) => Math.floor(NOW / 1000) + offset * 86_400;
 
 function entry(partial: {

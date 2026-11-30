@@ -890,7 +890,7 @@ describe("OpenCode client version floor", () => {
   test("a discovered version below the floor keeps the pinned fallback", async () => {
     const resolved = await resolveOpenCodeVersion(registryAnswer("1.17.9"));
     expect(resolved).toBe(VERSION_SOURCES.opencode.fallback);
-    expect(getOpenCodeVersion()).toBe("1.18.32");
+    expect(getOpenCodeVersion()).toBe(VERSION_SOURCES.opencode.fallback);
   });
 
   test("a discovered version at or above the floor is adopted", async () => {

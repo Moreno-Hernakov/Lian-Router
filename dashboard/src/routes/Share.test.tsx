@@ -1,7 +1,9 @@
-import { describe, expect, mock, test } from "bun:test";
+import { afterAll, describe, expect, mock, test } from "bun:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { OwnerSharedKeyActivityDetail, SharedKeySummary } from "../lib/contracts";
+// Held before `mock.module` replaces the registry, so `afterAll` can restore it.
+import * as actualApiKeys from "../lib/hooks/api-keys";
 
 const summary: SharedKeySummary = {
   id: "child-secret-id-not-displayed", label: "Recipient", keyPrefix: "rk_child", issuedClientIp: "203.0.113.*",
@@ -21,6 +23,14 @@ mock.module("../lib/hooks/api-keys", () => ({
   useSharedKeyActivity: () => ({ data: activity, isPending: false, isError: false, refetch: () => Promise.resolve() }),
 }));
 const { default: ShareRoute, ChildDetail } = await import("./Share");
+
+// `mock.module` is process-wide in this runner; without restoring the real
+// hooks the next test file (ApiKeysPanel) imports these stubs, gets no key
+// list, and fails only when this file happens to run first.
+afterAll(() => {
+  mock.module("../lib/hooks/api-keys", () => ({ ...actualApiKeys }));
+  mock.restore();
+});
 
 describe("owner share dashboard", () => {
   test("lists masked recipient IP, prefix, and today/all-time usage without a raw child id", () => {
