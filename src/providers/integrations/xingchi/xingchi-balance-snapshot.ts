@@ -7,8 +7,8 @@
  * runs with cwd at the project root, while a `bun run` from `Cartethyia-dev`
  * sits one level down, and both layouts must keep resolving.
  */
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 
 export interface XingchiBalanceSnapshotCheckin {
   readonly enabled: boolean;
@@ -59,4 +59,31 @@ export async function readXingchiBalanceSnapshot(): Promise<XingchiBalanceSnapsh
     }
   }
   return null;
+}
+
+/**
+ * Rewrites the snapshot the dashboard reads, so a live read from the console
+ * and the host timer converge on the same file instead of the console showing
+ * a fresher number only until the next poll replaces it with the cache.
+ *
+ * Atomic: the write goes to a sibling temporary file and is renamed into
+ * place, so a reader never observes a half-written JSON document.
+ */
+export async function writeXingchiBalanceSnapshot(snapshot: XingchiBalanceSnapshot): Promise<boolean> {
+  const candidates = [
+    process.env["XINGCHI_BALANCE_FILE"],
+    join(process.cwd(), "data", "xingchi-balance.json"),
+    join(process.cwd(), "..", "data", "xingchi-balance.json"),
+  ];
+  const target = candidates.find((candidate) => candidate !== undefined && candidate.length > 0);
+  if (target === undefined) return false;
+  try {
+    await mkdir(dirname(target), { recursive: true });
+    const temporary = `${target}.${process.pid}.tmp`;
+    await writeFile(temporary, `${JSON.stringify(snapshot, null, 2)}\n`, { mode: 0o600 });
+    await rename(temporary, target);
+    return true;
+  } catch {
+    return false;
+  }
 }

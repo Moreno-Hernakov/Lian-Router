@@ -57,7 +57,7 @@ import {
   type XingchiClaimResult,
 } from "../../providers/integrations/xingchi/xingchi-session";
 import { readXingchiAccountStats } from "../../providers/integrations/xingchi/xingchi-stats";
-import { readXingchiBalanceSnapshot } from "../../providers/integrations/xingchi/xingchi-balance-snapshot";
+import { readXingchiBalanceSnapshot, writeXingchiBalanceSnapshot } from "../../providers/integrations/xingchi/xingchi-balance-snapshot";
 import { mergeXingchiAccounts } from "../../providers/integrations/xingchi/xingchi-account-list";
 import {
   loginAndValidate as loginXingchiPassword,
@@ -392,6 +392,11 @@ export function registerAccountQuotaTenantRoutes(
       // with its cached access token is a live read, not a rotation, and it is
       // what makes the row show a balance the moment linking succeeds. Unbound
       // sessions get the same read so the collapsed subsection is not blank.
+      // `?live=1` is the operator pressing Refresh: re-read every linked
+      // session from the vendor instead of trusting the timer's snapshot. The
+      // snapshot is a cache with its own cadence, so without this the button
+      // re-served a stale number and could not change what it displayed.
+      const forceLive = new URL(request.url).searchParams.get("live") === "1";
       const withLiveProfile = async <
         T extends {
           readonly email: string | null;
@@ -401,7 +406,8 @@ export function registerAccountQuotaTenantRoutes(
       >(
         row: T,
       ): Promise<T> => {
-        if (row.balance !== null || row.email === null) return row;
+        if (!forceLive && row.balance !== null) return row;
+        if (row.email === null) return row;
         const access = accessByEmail.get(row.email.toLowerCase());
         if (access === undefined) return row;
         const profile = await readXingchiProfile(access);
@@ -420,14 +426,39 @@ export function registerAccountQuotaTenantRoutes(
         ...accounts.filter((account) => account.auth === "session"),
         ...unboundSessions,
       ];
+      const totalBalance = live.reduce((sum, account) => sum + (account.balance ?? 0), 0);
+      const healthy = live.filter((account) => account.error === null).length;
+      // A live read also refreshes the shared cache, so every consumer sees the
+      // vendor's numbers instead of the console being fresher for one poll and
+      // then snapping back to the timer's older file.
+      const updatedAt = forceLive ? new Date().toISOString() : (snapshot?.updatedAt ?? null);
+      if (forceLive) {
+        await writeXingchiBalanceSnapshot({
+          ...(updatedAt === null ? {} : { updatedAt }),
+          totalBalance,
+          healthy,
+          total: accounts.length,
+          accounts: [...accounts, ...unboundSessions]
+            .filter((account): account is typeof account & { email: string } => account.email !== null)
+            .map((account) => ({
+              email: account.email,
+              balance: account.balance,
+              frozen: account.frozen,
+              totalRecharged: account.totalRecharged,
+              status: account.status,
+              checkin: account.checkin,
+              error: account.error,
+            })),
+        });
+      }
       return {
         ...merged,
         accounts,
         unboundSessions,
-        totalBalance: live.reduce((sum, account) => sum + (account.balance ?? 0), 0),
-        healthy: live.filter((account) => account.error === null).length,
+        totalBalance,
+        healthy,
         total: accounts.length,
-        updatedAt: snapshot?.updatedAt ?? null,
+        updatedAt,
       };
     })
     .get("/quota/xingchi-account-link", async ({ request }) => {
