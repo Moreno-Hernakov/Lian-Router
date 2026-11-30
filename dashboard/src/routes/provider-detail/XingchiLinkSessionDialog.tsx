@@ -30,10 +30,24 @@ export function initialLinkTab(browserReady: boolean): LinkTab {
 
 const PROGRESS_STAGES = [
   "Launching browser…",
+  "Loading the vendor login page…",
   "Waiting for Turnstile…",
-  "Capturing session…",
-  "Linking…",
+  "Submitting and capturing the session…",
 ];
+
+/** Step names the gateway reports when a password login gives up. */
+const STEP_LABELS: Readonly<Record<string, string>> = {
+  launch: "start the browser",
+  page_load: "load the vendor login page",
+  turnstile: "clear Cloudflare Turnstile",
+  submit: "submit the login form",
+  capture: "capture the session",
+};
+
+function errorStep(error: ApiErrorShape): string | null {
+  const step = error.details?.["step"];
+  return typeof step === "string" ? step : null;
+}
 
 export function linkErrorMessage(error: ApiErrorShape): string {
   switch (error.code) {
@@ -44,7 +58,7 @@ export function linkErrorMessage(error: ApiErrorShape): string {
     case "bad_credentials":
       return "The vendor rejected that email and password.";
     case "timeout":
-      return "The login did not finish within 90 seconds. Retry, or paste a token.";
+      return "The login timed out. Retry, or paste a token.";
     case "token_expired":
       return "That access token has expired. Copy a fresh one from the dashboard.";
     case "profile_rejected":
@@ -111,7 +125,7 @@ export function XingchiLinkSessionDialog({
     }
     const timer = setInterval(() => {
       setStage((current) => Math.min(PROGRESS_STAGES.length - 1, current + 1));
-    }, 6_000);
+    }, 10_000);
     return () => clearInterval(timer);
   }, [link.isPending]);
 
@@ -162,6 +176,8 @@ export function XingchiLinkSessionDialog({
 
   const error = link.error as ApiErrorShape | null;
   const code = errorCode(error);
+  const step = error === null ? null : errorStep(error);
+  const stepLabel = step === null ? null : (STEP_LABELS[step] ?? step);
 
   return (
     <Dialog
@@ -268,9 +284,9 @@ export function XingchiLinkSessionDialog({
               </p>
             ) : (
               <p style={{ margin: 0, fontSize: "11.5px", color: "var(--text-tertiary)" }}>
-                A visible Chrome window opens on a throwaway profile, types the credentials into
-                the vendor form, waits for Cloudflare Turnstile to clear, reads the session and
-                closes itself. Takes up to 90 seconds.
+                A throwaway Chrome profile opens on the gateway (headless servers get a virtual
+                display), types the credentials into the vendor form, clicks the Cloudflare
+                Turnstile checkbox, reads the session and closes itself. Takes up to two minutes.
               </p>
             )}
             <Input
@@ -352,8 +368,12 @@ export function XingchiLinkSessionDialog({
         {error !== null ? (
           <p style={{ margin: 0, fontSize: "12px", color: "var(--error)" }}>
             {linkErrorMessage(error)}
+            {stepLabel !== null ? ` Failed while trying to ${stepLabel}.` : ""}
             {code !== null ? (
-              <span style={{ color: "var(--text-tertiary)" }}> ({code})</span>
+              <span style={{ color: "var(--text-tertiary)" }}>
+                {" "}({code}
+                {step !== null ? ` · ${step}` : ""})
+              </span>
             ) : null}
           </p>
         ) : null}

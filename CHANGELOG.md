@@ -2,6 +2,21 @@
 
 ## 2.4.20
 
+### The vendor login solves Turnstile on a virtual display
+
+The password login had two failures stacked on top of each other. It never clicked the Turnstile
+checkbox — the widget lives in a closed shadow root, so page JavaScript cannot reach it and the
+worker only looked inside a cross-origin iframe — and it ran headless on a server, where the
+challenge answers "Verification failed" instead of issuing a token. Measured on the VPS
+2026-12-01: headless reaches "Verification failed", `Xvfb` reaches "Success" on the same click.
+A Linux host without `DISPLAY` now gets a private `Xvfb` and a headed browser, and the checkbox is
+clicked through `Input.dispatchMouseEvent` at the widget's own geometry.
+
+The single 90 s wall is gone as well: launch, page load, Turnstile, submit and capture each have
+their own deadline (20/30/60/20/10 s), and a failure carries the step it died in so the dialog can
+say which stage failed instead of one opaque timeout. Teardown signals the browser's process group
+and reaps by profile path, and the virtual display goes with it.
+
 ### Headless hosts can run the vendor login too
 
 The browser lookup only knew `/usr/bin/chromium` and `/usr/bin/google-chrome`, so a Linux server

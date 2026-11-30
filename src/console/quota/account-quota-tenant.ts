@@ -504,7 +504,7 @@ export function registerAccountQuotaTenantRoutes(
                   : result.code === "timeout"
                     ? 504
                     : 502;
-            return { error: result.error, code: result.code };
+            return { error: result.error, code: result.code, details: { step: result.step } };
           }
           linked = result.session;
           if (body.rememberPassword === true) remember = { email: linked.email, password: body.password };
