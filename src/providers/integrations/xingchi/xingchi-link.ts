@@ -13,6 +13,7 @@ import {
   loginWithBrowser,
   type BrowserLoginOptions,
   type XingchiBrowserErrorCode,
+  type XingchiLoginStep,
 } from "./xingchi-browser-login";
 import { readProfile } from "./xingchi-session";
 
@@ -128,7 +129,13 @@ export async function validateAccessToken(
 
 export type XingchiPasswordLoginResult =
   | { readonly ok: true; readonly session: XingchiValidatedSession }
-  | { readonly ok: false; readonly code: XingchiBrowserErrorCode; readonly error: string };
+  | {
+      readonly ok: false;
+      readonly code: XingchiBrowserErrorCode;
+      /** Which login step failed; the dashboard renders it beside the code. */
+      readonly step: XingchiLoginStep;
+      readonly error: string;
+    };
 
 /**
  * Browser login, then the same profile validation the paste path uses.
@@ -143,7 +150,12 @@ export async function loginAndValidate(
   browserOptions: BrowserLoginOptions = {},
 ): Promise<XingchiPasswordLoginResult> {
   if (email.trim().length === 0 || password.length === 0) {
-    return { ok: false, code: "bad_credentials", error: "email and password are required" };
+    return {
+      ok: false,
+      code: "bad_credentials",
+      step: "submit",
+      error: "submit: email and password are required",
+    };
   }
   const captured = await loginWithBrowser(email.trim(), password, browserOptions);
   if (!captured.ok) return captured;
@@ -153,11 +165,11 @@ export async function loginAndValidate(
     fetcher,
   );
   if (!validated.ok) {
+    const expired = validated.code === "invalid_token" || validated.code === "token_expired";
     return {
       ok: false,
-      code: validated.code === "invalid_token" || validated.code === "token_expired"
-        ? "timeout"
-        : "bad_credentials",
+      code: expired ? "timeout" : "bad_credentials",
+      step: expired ? "capture" : "submit",
       error: validated.error,
     };
   }
