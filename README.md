@@ -396,22 +396,29 @@ precedence and the encryption-key encoding. A gateway that is configured but
 cannot start still reports its own logged error line instead of a bare health
 timeout.
 
-### Releasing
+### Development and release
 
-A version ships to two places — the npm package and the self-hosted gateway on
-the VPS — and both must report the same version before the release counts.
+Development is local-first: work and test here, fix what breaks, and only then
+does a version get released — on the operator's word. There is no continuous
+version bumping.
 
 ```bash
-bun run deploy:release -- <version>
+bun run deploy:release -- <version> --dry-run                  # print the plan
+bun run deploy:release -- <version> --only=local --confirm     # npm launcher + gateway
+bun run deploy:release -- <version> --only=vps   --confirm     # feature surface only
+bun run deploy:release -- <version> --publish --confirm        # publish, then both
 ```
 
-That one command builds, publishes to npm, creates the GitHub release with the
-`lianrouter-win32-x64.zip` asset, deploys the tag to the VPS, updates the local
-install with `lianrouter update`, and then verifies both hosts: `/health`, the
-xingchi quota routes, and a grep for the release's dashboard marker. It exits
-non-zero if either host lags, and it is idempotent — re-running resumes from the
-first step that has not already landed. Add `--dry-run` to print every step
-without touching a host.
+Two rules the tool enforces:
+
+- **`--confirm` is required**, and publishing needs its own `--publish` — a
+  deploy never publishes by accident.
+- **The server receives the feature surface only** — gateway binary,
+  `migrations/`, `dist/dashboard/`. Launcher, CLI, embedded Postgres, service
+  startup, tray, supervisor and install/update code are self-host concerns and
+  are never staged to the VPS. A tag that touches them must be deployed with
+  `--allow-self-host-paths`, which acknowledges that the server will not run
+  those changes.
 
 The tray is the way to leave the gateway running without a console window:
 `lianrouter tray`, or the menu's **Hide to Tray** row, starts the gateway, hides

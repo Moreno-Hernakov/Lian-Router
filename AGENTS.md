@@ -147,26 +147,36 @@ Do not turn research into an endless search loop.
 - Never leave a stub, fake implementation, TODO implementation, debug logging,
   or misleading placeholder in production code.
 
-## 5a. Releasing: one command, both targets
+## 5a. Development and release: local first, server gets features only
 
-A version is shipped only when the VPS **and** the local install both serve it.
-Publishing npm and creating the GitHub release is half the job; 2.4.18 was
-published while the VPS kept serving 2.4.17 and the local launcher kept the
-previous binary, and nothing failed.
+Development happens on this machine. Test locally, fix locally, and only when
+the work is clean does it become a release — on the operator's explicit
+instruction. There is no continuous version bumping; a version number is chosen
+for a release, not incremented per commit.
 
 ```bash
-bun run deploy:release -- <version>          # build → publish → release → VPS → local → verify
-bun run deploy:release -- <version> --dry-run
+bun run deploy:release -- <version> --only=vps   --confirm   # feature surface only
+bun run deploy:release -- <version> --only=local --confirm   # npm launcher + gateway
+bun run deploy:release -- <version> --publish --confirm      # release, then both
+bun run deploy:release -- <version> --dry-run                # print the plan
 ```
 
-`scripts/ops-deploy-release.ts` performs the whole chain and exits non-zero
-unless both hosts answer `/health`, serve the two xingchi quota routes, and
-serve a dashboard asset containing the release's UI marker. Every step checks
-before acting, so a re-run resumes instead of republishing. The script header
-documents the host assumptions (ssh alias `lianrouter`, the VPS clone and
-install roots, npm/gh auth).
+Rules the tooling enforces:
 
-Do not hand-run `npm publish` + `gh release create` and call it shipped.
+- **`--confirm` is mandatory.** Without it the script prints the policy and
+  exits. Publishing needs its own `--publish`; deploying never publishes.
+- **The VPS receives the feature surface only**: the gateway binary,
+  `migrations/`, `dist/dashboard/`. Self-host code — `cli/`, launcher, embedded
+  Postgres, service startup, tray, supervisor, install/update — lives in
+  `SELF_HOST_ONLY_PATHS` and is never staged. A tag that touches those paths
+  needs `--allow-self-host-paths` to acknowledge that the server will not run
+  them; a path that is both self-host and inside the payload is a hard failure.
+- **Both targets are verified separately** on `/health`, the xingchi quota
+  routes and a served-asset grep. A target that was not deployed is not
+  verified, and is not reported as shipped.
+
+Do not hand-run `npm publish` + `gh release create`. Do not deploy the launcher
+or install/update plumbing to the server.
 
 ## 6. Mandatory clean-cutover rule: no aliases for new features
 

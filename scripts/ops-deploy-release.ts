@@ -1,59 +1,66 @@
 /**
- * Publishes one version and lands it on BOTH targets: the VPS and this local
- * install. Every release goes to both, in one command, or it is not done.
+ * Deploys one version to a chosen target. Nothing here runs on its own — every
+ * action needs `--confirm`, and publishing needs its own `--publish`.
  *
- * ## Why this exists
+ * ## The rule this file enforces
  *
- * 2.4.18 was published, tagged and released while the VPS kept serving 2.4.17
- * and the local install kept serving the previous binary. Nothing failed; the
- * two hosts simply drifted, and "shipped" meant two different things depending
- * on which machine you asked. This script makes "shipped" one fact: both hosts
- * answer `/health` and serve the same version, or the command exits non-zero.
+ * 1. **Local first.** Development and testing happen on this machine. A version
+ *    is released only on the operator's explicit instruction.
+ * 2. **No continuous version bumps.** A version number is chosen for a release,
+ *    not incremented on every commit.
+ * 3. **The VPS gets the feature surface only** — gateway binary, migrations and
+ *    `dist/dashboard/`. It never receives launcher, CLI, embedded-Postgres,
+ *    service-startup, tray, supervisor or install/update code. Those are
+ *    self-host concerns and live in `cli/` and the launcher plumbing.
+ *
+ *   --only=vps    binary + migrations + dashboard. Refuses to stage anything
+ *                 under `cli/`, and fails the deploy when the tag's diff touches
+ *                 a self-host-only path (see `SELF_HOST_ONLY_PATHS`) unless the
+ *                 operator passes `--allow-self-host-paths` to say "I know, this
+ *                 release carries launcher work and it still only ships the
+ *                 feature surface to the server".
+ *   --only=local  the npm launcher plus `lianrouter update`, as today.
+ *   (default)     both, in that order, each verified separately.
  *
  * ## Chain
  *
- *   1. build      — dashboard, AOT manifest, binary, release zip
- *   2. publish    — `npm publish` from `cli/` (the published name lives there)
- *   3. release    — git tag + `gh release create` with the win32 asset
- *   4. vps        — fetch the tag, install, build, install binary, rsync the
- *                   dashboard, restart the unit
- *   5. local      — `npm i -g lianrouter@<version>`, `lianrouter update`
- *   6. verify     — `/health`, the two xingchi quota routes and a grep for the
- *                   new UI string on both hosts; non-zero exit if any differ
+ *   1. build    — dashboard, AOT manifest, binary, release zip
+ *   2. publish  — only with `--publish`: `npm publish` from `cli/`, then the git
+ *                 tag and `gh release create` with the win32 asset
+ *   3. vps      — fetch the tag, install, build, replace binary + migrations +
+ *                 dashboard, restart the unit
+ *   4. local    — `npm i -g lianrouter@<version>`, `lianrouter update`
+ *   5. verify   — `/health`, the two xingchi quota routes and a served-asset
+ *                 grep, per target; non-zero exit if any differ
  *
  * ## Idempotence
  *
- * Each step checks first and skips when the world already matches: an npm
- * version that exists is not republished, an existing tag is not recreated, an
- * existing release is not re-uploaded, a VPS already at the tag is not
- * re-checked-out, a local install already reporting the version is not
- * reinstalled. Re-running after a partial failure resumes instead of fighting
- * itself.
+ * Each step checks before acting: an npm version that exists is not
+ * republished, an existing tag is not recreated, an existing release is not
+ * re-uploaded, a host already at the version is not reinstalled. Re-running
+ * after a partial failure resumes.
  *
  * ## Host assumptions
  *
- *   - VPS: ssh alias `lianrouter` (override with `--vps-host`). The clone is
- *     `/home/ubuntu/project/lianrouter/Cartethyia-dev` (override with
- *     `--vps-repo`), and its `release` remote points at ReXooGen/Lian-Router.
- *     The installed layout is `/home/ubuntu/project/lianrouter` — that is where
- *     the binary, `migrations/`, `dist/dashboard/` and `data/` live, and where
- *     `systemctl restart lianrouter` finds its unit.
- *   - Local: npm is authenticated (`npm whoami`), `gh` is authenticated, and
- *     the global install is the launcher that owns the hidden instance.
- *   - Both: `LIANROUTER_API_KEY` is readable from the local `.env` (override
- *     with `--api-key`). Verification sends it as a bearer token — the
- *     unattended credential both hosts already have — reads the two quota
- *     routes and greps the served dashboard asset for the release's UI marker.
+ *   - VPS: ssh alias `lianrouter` (`--vps-host`). Clone at
+ *     `/home/ubuntu/project/lianrouter/Cartethyia-dev` (`--vps-repo`) with a
+ *     `release` remote pointing at ReXooGen/Lian-Router. Installed layout at
+ *     `/home/ubuntu/project/lianrouter` (`--vps-install-root`): binary,
+ *     `migrations/`, `dist/dashboard/`, `data/`, and the `lianrouter` systemd
+ *     unit.
+ *   - Local: npm and `gh` authenticated; the global install owns the hidden
+ *     instance.
+ *   - Both: `LIANROUTER_API_KEY` from the local `.env` (`--api-key`) is the
+ *     bearer credential verification uses.
  *
  * ## Usage
  *
- *   bun run deploy:release -- 2.4.18
- *   bun run deploy:release -- 2.4.18 --dry-run        # print every step, touch nothing
- *   bun run deploy:release -- 2.4.18 --skip-build     # reuse dist/ from a prior build
- *   bun run deploy:release -- 2.4.18 --only=vps       # one target, when repairing
+ *   bun run deploy:release -- 2.4.20 --dry-run
+ *   bun run deploy:release -- 2.4.20 --only=vps --confirm
+ *   bun run deploy:release -- 2.4.20 --only=local --confirm
+ *   bun run deploy:release -- 2.4.20 --publish --confirm     # release, both targets
  *
- * Exit codes: 0 both targets verified, 1 a step failed (the failing step is
- * named), 2 usage error.
+ * Exit codes: 0 verified, 1 a step failed (named), 2 usage or guard refusal.
  */
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -66,10 +73,54 @@ const RELEASE_ASSET = "lianrouter-win32-x64.zip";
 /** The UI string a release's dashboard must contain. Grepped on both hosts. */
 const UI_MARKER = "Vendor sessions without an API key";
 
+/**
+ * Paths that belong to the self-hosted install, not to the server's feature
+ * surface. A tag that touches them is still deployable to the VPS — the payload
+ * never carries them — but the operator has to say so explicitly, because that
+ * is how launcher work silently ends up being expected on the server.
+ *
+ * Matched against repo-relative paths from `git diff --name-only <prev>..<tag>`.
+ */
+const SELF_HOST_ONLY_PATHS: readonly RegExp[] = [
+  /^cli\//,
+  /^scripts\/ops-/,
+  /^scripts\/build-cli/,
+  /^dashboard\/src\/routes\/(Settings|Customization)/,
+  /(^|\/)embedded-postgres/,
+  /(^|\/)(tray|supervisor|launcher)(\/|\.|-)/,
+  /(^|\/)(install|update)[-/.]/,
+];
+
+/** True when a repo path belongs to the self-host launcher surface. */
+function isSelfHostPath(path: string): boolean {
+  return SELF_HOST_ONLY_PATHS.some((pattern) => pattern.test(path));
+}
+
+/**
+ * True when a repo path is part of what the VPS actually receives.
+ *
+ * The deploy stages exactly three things: the compiled binary, `migrations/`
+ * and `dist/dashboard/`. Everything else stays off the server, so this is the
+ * allowlist the guard checks the staging step against.
+ */
+function shipsToVps(path: string): boolean {
+  return (
+    path === "src" ||
+    path.startsWith("src/") ||
+    path.startsWith("dashboard/src/") ||
+    path === "package.json" ||
+    path === "bun.lock" ||
+    path.startsWith("drizzle/migrations/")
+  );
+}
+
 interface Options {
   readonly version: string;
   readonly dryRun: boolean;
+  readonly confirm: boolean;
+  readonly publish: boolean;
   readonly skipBuild: boolean;
+  readonly allowSelfHostPaths: boolean;
   readonly only: "all" | "vps" | "local";
   readonly vpsHost: string;
   readonly vpsRepo: string;
@@ -81,14 +132,19 @@ interface Options {
 
 function usage(message: string): never {
   process.stderr.write(`${message}\n`);
-  process.stderr.write("usage: bun run deploy:release -- <version> [--dry-run] [--skip-build] [--only=vps|local]\n");
+  process.stderr.write(
+    "usage: bun run deploy:release -- <version> [--only=vps|local] [--confirm]\n" +
+      "         [--publish] [--dry-run] [--skip-build] [--allow-self-host-paths]\n",
+  );
   process.exit(2);
 }
 
 function parseOptions(argv: readonly string[]): Options {
   const version = argv.find((arg) => /^\d+\.\d+\.\d+$/.test(arg));
-  if (version === undefined) usage("a version like 2.4.18 is required");
+  if (version === undefined) usage("a version like 2.4.20 is required");
   const flag = (name: string): string | undefined => {
+    const inline = argv.find((arg) => arg.startsWith(`${name}=`));
+    if (inline !== undefined) return inline.slice(name.length + 1);
     const index = argv.indexOf(name);
     return index >= 0 ? argv[index + 1] : undefined;
   };
@@ -99,7 +155,10 @@ function parseOptions(argv: readonly string[]): Options {
   return {
     version,
     dryRun: argv.includes("--dry-run"),
+    confirm: argv.includes("--confirm"),
+    publish: argv.includes("--publish"),
     skipBuild: argv.includes("--skip-build"),
+    allowSelfHostPaths: argv.includes("--allow-self-host-paths"),
     only: (only as Options["only"] | undefined) ?? "all",
     vpsHost: flag("--vps-host") ?? "lianrouter",
     vpsRepo: flag("--vps-repo") ?? "/home/ubuntu/project/lianrouter/Cartethyia-dev",
@@ -132,7 +191,10 @@ function capture(command: string, args: readonly string[], cwd: string): string 
 function ssh(host: string, script: string, dryRun: boolean): void {
   process.stdout.write(`  $ ssh ${host} <<'EOF'\n${script.replace(/^/gm, "      ")}\n  EOF\n`);
   if (dryRun) return;
-  const result = spawnSync("ssh", [host, "bash -s"], { input: script, stdio: ["pipe", "inherit", "inherit"] });
+  const result = spawnSync("ssh", [host, "bash -s"], {
+    input: script,
+    stdio: ["pipe", "inherit", "inherit"],
+  });
   if (result.status !== 0) {
     throw new Error(`step failed (${result.status ?? "signal"}): ssh ${host}`);
   }
@@ -154,24 +216,63 @@ async function readApiKey(options: Options): Promise<string | null> {
 }
 
 /**
- * Verification for one host: health, the two quota routes, and the UI marker.
+ * Files the tag changes relative to the previous tag.
  *
- * Run from the host itself so `127.0.0.1` means that host's gateway, and with a
- * cookie jar so the two console routes answer with data instead of a login
- * redirect. Every check returns a labelled boolean; the caller aggregates.
+ * Used by the VPS guard: a release that touches `cli/` or the launcher plumbing
+ * is legitimate, but the operator has to acknowledge that those changes are
+ * *not* going to the server and must not be waited on there.
  */
+function changedFilesForTag(tag: string): string[] {
+  const previous = capture("git", ["describe", "--tags", "--abbrev=0", `${tag}^`], REPO_ROOT);
+  if (previous === null) return [];
+  const diff = capture("git", ["diff", "--name-only", `${previous}..${tag}`], REPO_ROOT);
+  return diff === null || diff.length === 0 ? [] : diff.split(/\r?\n/).filter(Boolean);
+}
+
+/**
+ * Refuses a VPS deploy that would carry self-host code, or that touches it
+ * without the operator saying so.
+ *
+ * Two separate questions:
+ *   - does the *payload* contain anything outside the feature allowlist? That is
+ *     a hard failure, always.
+ *   - does the *tag diff* touch self-host paths? That is a confirmation, not a
+ *     failure, because those changes legitimately do not travel to the server.
+ */
+function assertVpsSurface(options: Options, changed: readonly string[]): void {
+  // A path is only "strayed" when it is self-host *and* inside the payload the
+  // VPS receives. `cli/` is self-host and never staged, so it is a confirmation
+  // case, not a hard failure.
+  const strayed = changed.filter((path) => isSelfHostPath(path) && shipsToVps(path));
+  const touched = changed.filter((path) => isSelfHostPath(path));
+  if (strayed.length > 0) {
+    process.stderr.write(
+      `refusing VPS deploy: the payload would include self-host paths:\n  ${strayed.join("\n  ")}\n`,
+    );
+    process.exit(2);
+  }
+  if (touched.length > 0 && !options.allowSelfHostPaths) {
+    process.stderr.write(
+      "refusing VPS deploy: this tag touches self-host-only paths, which the server does not run:\n" +
+        touched.map((path) => `  ${path}`).join("\n") +
+        "\n\nThose changes belong to the local install. Re-run with --allow-self-host-paths to\n" +
+        "confirm the server still receives only the feature surface (binary, migrations, dashboard).\n",
+    );
+    process.exit(2);
+  }
+}
+
 function verificationScript(base: string, apiKey: string | null): string {
   // Bearer on LIANROUTER_API_KEY is what an unattended host has: the VPS console
   // account is a named user with a password nobody stores, so a cookie login
   // there would fail for the wrong reason and mask a real regression.
-  const auth = apiKey === null
-    ? ""
-    : `-H "authorization: Bearer ${apiKey.replace(/"/g, '\\"')}"`;
+  const auth =
+    apiKey === null ? "" : `-H "authorization: Bearer ${apiKey.replace(/"/g, '\\"')}"`;
   return `set -u
 echo "health: $(curl -s -m 5 ${base}/health)"
 echo "balance: $(curl -s -m 25 ${auth} ${base}/console/api/quota/xingchi-balance | head -c 200)"
 echo "link: $(curl -s -m 10 ${auth} ${base}/console/api/quota/xingchi-account-link)"
-ASSET=$(curl -s -m 10 ${base}/console/ | grep -o 'assets/ProviderDetail-[A-Za-z0-9_-]*\\.js' | head -1)
+ASSET=$(curl -s -m 10 ${base}/console/ | grep -o 'assets/ProviderDetail-[A-Za-z0-9_-]*\\\\.js' | head -1)
 echo "asset: $ASSET"
 if [ -n "$ASSET" ]; then
   echo "marker: $(curl -s -m 20 "${base}/console/$ASSET" | grep -c '${UI_MARKER}')"
@@ -180,7 +281,11 @@ else
 fi`;
 }
 
-interface Check { readonly name: string; readonly ok: boolean; readonly detail: string }
+interface Check {
+  readonly name: string;
+  readonly ok: boolean;
+  readonly detail: string;
+}
 
 /** Parses the labelled output of `verificationScript`. */
 function parseVerification(output: string): Check[] {
@@ -195,11 +300,7 @@ function parseVerification(output: string): Check[] {
   const marker = Number.parseInt(line("marker"), 10);
   return [
     { name: "health", ok: health.includes('"status":"ok"'), detail: health.slice(0, 80) },
-    {
-      name: "xingchi-balance",
-      ok: balance.includes('"accounts"'),
-      detail: balance.slice(0, 120),
-    },
+    { name: "xingchi-balance", ok: balance.includes('"accounts"'), detail: balance.slice(0, 120) },
     { name: "xingchi-account-link", ok: link.includes('"browser"'), detail: link.slice(0, 80) },
     {
       name: "dashboard-ui-marker",
@@ -211,81 +312,100 @@ function parseVerification(output: string): Check[] {
 
 async function main(): Promise<void> {
   const options = parseOptions(process.argv.slice(2));
-  const apiKey = await readApiKey(options);
-  const tag = `v${options.version}`;
   const dryRun = options.dryRun;
   const prefix = dryRun ? "[dry-run] " : "";
 
+  // Guard: nothing leaves this machine without an explicit go. A dry run is
+  // free — it prints the plan and touches no host.
+  if (!dryRun && !options.confirm) {
+    process.stderr.write(
+      "refusing to deploy without --confirm.\n\n" +
+        "Local-first rule: develop and test locally; release only on the operator's word.\n" +
+        "  --only=vps    feature surface only (binary, migrations, dashboard); never cli/\n" +
+        "  --only=local  npm launcher + lianrouter update\n" +
+        "  --publish     also publish npm and create the GitHub release\n",
+    );
+    process.exit(2);
+  }
+
+  const apiKey = await readApiKey(options);
+  const tag = `v${options.version}`;
   process.stdout.write(`${prefix}deploying lianrouter ${options.version} to ${options.only}\n`);
 
   // ---------------------------------------------------------------- build
   if (!options.skipBuild) {
-    process.stdout.write(`${prefix}[1/6] build\n`);
+    process.stdout.write(`${prefix}[1/5] build\n`);
     run("bun", ["run", "dashboard:build"], REPO_ROOT, dryRun);
     run("bun", ["run", "build:aot"], REPO_ROOT, dryRun);
     run("bun", ["run", "build:binary"], REPO_ROOT, dryRun);
     run("bun", ["run", "scripts/build-release.ts"], REPO_ROOT, dryRun);
   } else {
-    process.stdout.write(`${prefix}[1/6] build — skipped (--skip-build)\n`);
+    process.stdout.write(`${prefix}[1/5] build — skipped (--skip-build)\n`);
   }
 
   // -------------------------------------------------------------- publish
-  process.stdout.write(`${prefix}[2/6] npm publish\n`);
-  if (dryRun) {
-    process.stdout.write(`  $ npm view lianrouter@${options.version} version  (skip when it exists)\n`);
-    process.stdout.write(`  $ npm publish  (cwd ${join(REPO_ROOT, "cli")})\n`);
+  if (!options.publish) {
+    process.stdout.write(`${prefix}[2/5] publish — skipped (pass --publish to release)\n`);
   } else {
-    const published = capture("npm", ["view", `lianrouter@${options.version}`, "version"], REPO_ROOT);
-    if (published === options.version) {
-      process.stdout.write(`  already published: lianrouter@${options.version}\n`);
+    process.stdout.write(`${prefix}[2/5] publish npm + GitHub release ${tag}\n`);
+    if (dryRun) {
+      process.stdout.write(`  $ npm view lianrouter@${options.version} version  (skip when it exists)\n`);
+      process.stdout.write(`  $ npm publish  (cwd ${join(REPO_ROOT, "cli")})\n`);
+      process.stdout.write(`  $ git tag -a ${tag}  (skip when it exists)\n`);
+      process.stdout.write(`  $ gh release create ${tag} dist/release/${RELEASE_ASSET} --latest\n`);
     } else {
-      run("npm", ["publish"], join(REPO_ROOT, "cli"), false);
-    }
-  }
-
-  // -------------------------------------------------------------- release
-  process.stdout.write(`${prefix}[3/6] github release ${tag}\n`);
-  const tagExists = dryRun ? false : capture("git", ["tag", "--list", tag], REPO_ROOT) === tag;
-  if (dryRun) {
-    process.stdout.write(`  $ git tag -a ${tag}  (skip when it exists)\n`);
-    process.stdout.write(`  $ git push origin ${tag}\n`);
-    process.stdout.write(`  $ gh release create ${tag} dist/release/${RELEASE_ASSET} --latest\n`);
-  } else {
-    if (!tagExists) {
-      run("git", ["tag", "-a", tag, "-m", `${tag} — release ${options.version}`], REPO_ROOT, false);
-      run("git", ["push", "origin", tag], REPO_ROOT, false);
-    } else {
-      process.stdout.write(`  tag exists: ${tag}\n`);
-    }
-    const releaseExists = capture("gh", ["release", "view", tag, "--json", "tagName"], REPO_ROOT) !== null;
-    if (releaseExists) {
-      process.stdout.write(`  release exists: ${tag}\n`);
-    } else {
-      run(
-        "gh",
-        [
-          "release",
-          "create",
-          tag,
-          join(REPO_ROOT, "dist", "release", RELEASE_ASSET),
-          "--latest",
-          "--title",
-          tag,
-          "--notes",
-          `lianrouter ${options.version}`,
-        ],
-        REPO_ROOT,
-        false,
-      );
+      const published = capture("npm", ["view", `lianrouter@${options.version}`, "version"], REPO_ROOT);
+      if (published === options.version) {
+        process.stdout.write(`  already published: lianrouter@${options.version}\n`);
+      } else {
+        run("npm", ["publish"], join(REPO_ROOT, "cli"), false);
+      }
+      const tagExists = capture("git", ["tag", "--list", tag], REPO_ROOT) === tag;
+      if (!tagExists) {
+        run("git", ["tag", "-a", tag, "-m", `${tag} — release ${options.version}`], REPO_ROOT, false);
+        run("git", ["push", "origin", tag], REPO_ROOT, false);
+      } else {
+        process.stdout.write(`  tag exists: ${tag}\n`);
+      }
+      const releaseExists = capture("gh", ["release", "view", tag, "--json", "tagName"], REPO_ROOT) !== null;
+      if (releaseExists) {
+        process.stdout.write(`  release exists: ${tag}\n`);
+      } else {
+        run(
+          "gh",
+          [
+            "release",
+            "create",
+            tag,
+            join(REPO_ROOT, "dist", "release", RELEASE_ASSET),
+            "--latest",
+            "--title",
+            tag,
+            "--notes",
+            `lianrouter ${options.version}`,
+          ],
+          REPO_ROOT,
+          false,
+        );
+      }
     }
   }
 
   // ------------------------------------------------------------------ vps
   if (options.only !== "local") {
-    process.stdout.write(`${prefix}[4/6] deploy to VPS (${options.vpsHost})\n`);
+    process.stdout.write(`${prefix}[3/5] deploy to VPS (${options.vpsHost}) — feature surface only\n`);
+    const changed = dryRun ? [] : changedFilesForTag(tag);
+    assertVpsSurface(options, changed);
+    if (changed.length > 0) {
+      const shipped = changed.filter(shipsToVps);
+      process.stdout.write(`  payload-relevant files: ${shipped.length}\n`);
+    }
     ssh(
       options.vpsHost,
       `set -e
+# ssh runs a non-interactive shell, which does not read ~/.bashrc, so the bun
+# installed by the bootstrap script is not on PATH until it is added here.
+export PATH="$HOME/.bun/bin:$PATH"
 cd ${options.vpsRepo}
 git fetch release tag ${tag} --force
 git checkout -f ${tag}
@@ -294,24 +414,27 @@ bun run build:aot
 bun run build:binary
 bun run dashboard:build
 cd ${options.vpsInstallRoot}
+# Exactly three things travel to the server: the binary, migrations, dashboard.
+# Nothing from cli/ or the launcher plumbing is staged, read or copied here.
+test ! -e "${options.vpsRepo}/cli" || echo "note: cli/ exists in the clone and is deliberately not installed"
 cp -f lianrouter "lianrouter.bak-${options.version}-$(date +%Y%m%d%H%M%S)"
 cp -f ${options.vpsRepo}/dist/lianrouter lianrouter
 rsync -a --delete ${options.vpsRepo}/dist/dashboard/ dist/dashboard/
 rsync -a ${options.vpsRepo}/drizzle/migrations/ migrations/
+chmod +x lianrouter
 systemctl restart lianrouter`,
       dryRun,
     );
   } else {
-    process.stdout.write(`${prefix}[4/6] deploy to VPS — skipped (--only=local)\n`);
+    process.stdout.write(`${prefix}[3/5] deploy to VPS — skipped (--only=local)\n`);
   }
 
   // ---------------------------------------------------------------- local
   if (options.only !== "vps") {
-    process.stdout.write(`${prefix}[5/6] update local install\n`);
+    process.stdout.write(`${prefix}[4/5] update local install\n`);
     if (dryRun) {
       process.stdout.write(`  $ npm i -g lianrouter@${options.version}\n`);
       process.stdout.write(`  $ lianrouter update\n`);
-      process.stdout.write(`  $ restart the hidden instance when it still serves the old asset\n`);
     } else {
       const installed = capture("npm", ["ls", "-g", "lianrouter", "--depth=0", "--json"], REPO_ROOT);
       const upToDate = installed !== null && installed.includes(`"version": "${options.version}"`);
@@ -325,28 +448,25 @@ systemctl restart lianrouter`,
       run("lianrouter", ["update"], REPO_ROOT, false);
     }
   } else {
-    process.stdout.write(`${prefix}[5/6] update local install — skipped (--only=vps)\n`);
+    process.stdout.write(`${prefix}[4/5] update local install — skipped (--only=vps)\n`);
   }
 
   // --------------------------------------------------------------- verify
-  process.stdout.write(`${prefix}[6/6] verify both targets\n`);
+  process.stdout.write(`${prefix}[5/5] verify\n`);
   const results: Array<{ host: string; checks: Check[] }> = [];
   if (options.only !== "local") {
-    const output = dryRun
-      ? ""
-      : captureSsh(options.vpsHost, verificationScript(options.vpsBase, apiKey)) ?? "";
-    results.push({
-      host: `vps ${options.vpsHost}`,
-      checks: dryRun
-        ? [{ name: "(dry-run)", ok: true, detail: "verification not executed" }]
-        : parseVerification(output),
-    });
+    if (dryRun) {
+      process.stdout.write(`  $ ssh ${options.vpsHost} '<verify ${options.vpsBase}>'\n`);
+      results.push({ host: `vps ${options.vpsHost}`, checks: [{ name: "(dry-run)", ok: true, detail: "not executed" }] });
+    } else {
+      const output = captureSsh(options.vpsHost, verificationScript(options.vpsBase, apiKey)) ?? "";
+      results.push({ host: `vps ${options.vpsHost}`, checks: parseVerification(output) });
+    }
   }
   if (options.only !== "vps") {
     if (dryRun) {
-      process.stdout.write(`  $ bash -c '<verify ${options.localBase}>'
-`);
-      results.push({ host: "local", checks: [{ name: "(dry-run)", ok: true, detail: "verification not executed" }] });
+      process.stdout.write(`  $ bash -c '<verify ${options.localBase}>'\n`);
+      results.push({ host: "local", checks: [{ name: "(dry-run)", ok: true, detail: "not executed" }] });
     } else {
       const result = spawnSync("bash", ["-c", verificationScript(options.localBase, apiKey)], {
         encoding: "utf8",
@@ -359,17 +479,16 @@ systemctl restart lianrouter`,
   for (const host of results) {
     process.stdout.write(`\n${host.host}\n`);
     for (const check of host.checks) {
-      const mark = check.ok ? "ok  " : "FAIL";
-      process.stdout.write(`  ${mark} ${check.name} — ${check.detail}\n`);
+      process.stdout.write(`  ${check.ok ? "ok  " : "FAIL"} ${check.name} — ${check.detail}\n`);
       if (!check.ok) failed = true;
     }
   }
 
   if (failed) {
-    process.stderr.write(`\n${prefix}verification failed; the release is not shipped until both hosts agree\n`);
+    process.stderr.write(`\n${prefix}verification failed\n`);
     process.exit(1);
   }
-  process.stdout.write(`\n${prefix}${options.version} verified on every target\n`);
+  process.stdout.write(`\n${prefix}${options.version} verified on every target it was deployed to\n`);
 }
 
 await main();
