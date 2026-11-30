@@ -8,7 +8,7 @@
  * names the symptom and not the cause.
  *
  * Resurrection is deliberately conservative. It spawns the launcher detached
- * and headless (`--headless --no-open` — resident with a control server, no
+ * and headless (`tray --headless --no-open` — resident with a control server, no
  * menu, no browser), waits for a *new* handshake, and gives up quickly. Two
  * guards keep it from becoming a spawn storm: a module-level in-flight flag,
  * and a cooldown after a failed attempt.
@@ -39,20 +39,16 @@ export interface LauncherCommand {
 /**
  * Finds something to spawn as a launcher.
  *
- * Three layouts, in order of preference:
+ * Two layouts, in order of preference:
  *
- * 1. `dist/cli.js` beside the tray bundle — the launcher's own JavaScript
- *    entry. This is the correct resurrection target for an npm install: the
- *    `lianrouter.exe` in the install root is the *gateway* binary, not a
- *    launcher, and spawning it starts a gateway with no control server, which
- *    leaves the tray with a handshake that never appears.
- * 2. A source checkout, found by walking up for `src/app.ts` — the gateway's
- *    application builder, the same marker `resolveDevRepoRoot` uses.
- * 3. The compiled `lianrouter` binary in the install root, when the install
- *    ships one that is actually a launcher.
+ * 1. `cli.js` in `startDir`, the runtime module directory supplied by the host.
+ *    An npm install ships `dist/cli.js` beside `dist/tray.js`. The separate
+ *    gateway install root contains a gateway binary, not the launcher package.
+ * 2. A source checkout, found by walking up from `startDir` for `src/app.ts`
+ *    and `src/main.ts`, then using `cli/src/main.ts`.
  *
- * The check is by existence, because a checkout that has not been built has
- * neither entry and a packaged install has no source at all.
+ * Neither layout falls back to a gateway binary: it cannot publish a launcher
+ * control handshake. Missing entries are reported instead of spawning it.
  */
 export function resolveLauncherCommand(
   startDir: string,
@@ -62,18 +58,14 @@ export function resolveLauncherCommand(
   // open points at the old port, and a launcher that comes back on a different
   // one silently breaks that tab.
   const portArgs = gatewayPort === undefined ? [] : ["--port", String(gatewayPort)];
-  // `--headless`, not `--background`: the tray needs a control server to talk
-  // to, and `--background` stops it and returns. Headless stays resident with
-  // the server up and prints no menu.
-  const headlessArgs = ["--headless", "--no-open", ...portArgs];
+  // `tray` owns the resident stack; headless keeps its control server running
+  // without a menu, and no-open prevents recovery from opening another browser.
+  const headlessArgs = ["tray", "--headless", "--no-open", ...portArgs];
 
-  // The tray bundle lives in the launcher package's `dist/`, so a launcher
-  // entry beside it is the same installation this process came from. This is
-  // the correct resurrection target for an npm install: the `lianrouter.exe`
-  // in the install root is the *gateway* binary, not a launcher, and spawning
-  // it starts a gateway with no control server — a handshake that never
-  // appears and a tray that stays dead.
-  const besideBundle = join(dirname(dirname(import.meta.path)), "cli.js");
+  // Use the host's runtime directory: in the npm bundle both entries are
+  // siblings in dist/. Walking up from this source module's path skips dist/
+  // after bundling and ignores the caller's installation entirely.
+  const besideBundle = join(startDir, "cli.js");
   if (existsSync(besideBundle)) {
     return { file: process.execPath, args: [besideBundle, ...headlessArgs] };
   }
@@ -102,7 +94,7 @@ export type ResurrectionResult =
 /** Injected so the guards are testable without real processes or clocks. */
 export interface ResurrectionDeps {
   readonly installRoot: string;
-  /** Where to start the checkout walk; production passes `import.meta.dir`. */
+  /** Host runtime module directory: npm `dist/`, or the source checkout walk start. */
   readonly startDir: string;
   /** Gateway port to reuse, so the console URL the operator has keeps working. */
   readonly gatewayPort?: number;

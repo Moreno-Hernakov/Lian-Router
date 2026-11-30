@@ -202,6 +202,7 @@ export const PROVIDER_CAPABILITIES = {
       const { discoverAntigravityModels } = await import("./integrations/antigravity/antigravity-protocol");
       return discoverAntigravityModels(credential, { baseUrl, ...(fetcher ? { fetcher } : {}) });
     },
+    modelDiscoveryMode: "replace",
   },
   muse: {
     loadAdapter: async () => (await import("./integrations/muse/muse")).museCodeAdapter,

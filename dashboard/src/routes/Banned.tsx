@@ -1,3 +1,4 @@
+import { Link } from "react-router-dom";
 import { ShieldAlert } from "lucide-react";
 import type { ReactNode } from "react";
 
@@ -29,6 +30,12 @@ export default function Banned(): ReactNode {
           </strong>
           This client IP has been temporarily locked out due to repeated invalid credential attempts
           or untrusted proxy headers.
+        </div>
+
+        <div style={{ display: "flex", justifyContent: "center", marginTop: "16px" }}>
+          <Link className="btn btn-primary" to="/">
+            Check access again
+          </Link>
         </div>
       </div>
     </main>

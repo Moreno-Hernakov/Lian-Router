@@ -658,8 +658,37 @@ export interface XingchiCheckinState {
   readonly nextClaimAt: string | null;
 }
 
-/** One xingchi account in the balance snapshot. */
+/** How an account can talk to the vendor: session, API key only, or nothing usable. */
+export type XingchiAccountAuth = "session" | "api_key_only" | "unlinked";
+
+/**
+ * One xingchi account row.
+ *
+ * The console merges the provider-account table (what the Accounts card shows)
+ * with the vendor-session snapshot, so an API-key-only account appears here
+ * with `balance: null` and `auth: "api_key_only"` instead of vanishing.
+ */
 export interface XingchiAccountBalance {
+  readonly email: string | null;
+  readonly label: string | null;
+  readonly providerAccountId: string | null;
+  readonly auth: XingchiAccountAuth;
+  readonly balance: number | null;
+  readonly frozen: number | null;
+  readonly totalRecharged: number | null;
+  readonly status: string | null;
+  readonly checkin: XingchiCheckinState | null;
+  readonly error: string | null;
+}
+
+/**
+ * A vendor session no provider account claims.
+ *
+ * It still carries a live balance, so it is reported rather than dropped, but
+ * it is not a provider row: the card tucks these into a collapsed subsection so
+ * the default view is one row per account.
+ */
+export interface XingchiUnboundSession {
   readonly email: string;
   readonly balance: number | null;
   readonly frozen: number | null;
@@ -673,11 +702,16 @@ export interface XingchiAccountBalance {
  * The xingchi balance snapshot. The snapshot is written by the quota collector
  * on a schedule; before the first write the route answers `available: false`
  * with empty rows rather than a fabricated zero balance.
+ *
+ * `accounts` is one row per provider account — the same set the Accounts card
+ * lists — and `total` is its length. `unboundSessions` holds vendor sessions
+ * with no account claiming them.
  */
 export interface XingchiBalanceResponse {
   readonly available?: boolean;
   readonly updatedAt?: string | null;
   readonly accounts: readonly XingchiAccountBalance[];
+  readonly unboundSessions?: readonly XingchiUnboundSession[];
   readonly totalBalance: number;
   readonly healthy: number;
   readonly total: number;
@@ -735,6 +769,130 @@ export interface XingchiAutoClaimState {
   readonly enabled: boolean;
   readonly lastRunAt: string | null;
   readonly nextRunAt: string | null;
+}
+
+/** One dedicated-quota group: weekly spend against its own limit. */
+export interface XingchiDedicatedGroup {
+  readonly name: string;
+  readonly spent: number;
+  readonly limit: number;
+  readonly pct: number;
+  readonly weekSpent: number;
+  readonly nextTierText: string;
+}
+
+export interface XingchiDedicatedQuota {
+  readonly available: number;
+  readonly nextResetAt: string | null;
+  readonly groups: readonly XingchiDedicatedGroup[];
+}
+
+export interface XingchiRebateTier {
+  readonly spend: number;
+  readonly reward: number;
+  readonly reached: boolean;
+}
+
+export interface XingchiRebates {
+  readonly todayAmount: number;
+  readonly spentToday: number;
+  readonly nextTierText: string;
+  readonly tiers: readonly XingchiRebateTier[];
+  readonly resetsAt: string | null;
+}
+
+export interface XingchiWheel {
+  readonly spins: number;
+  readonly boxes: number;
+  readonly spendProgress: number;
+  readonly nextSpinText: string;
+  readonly resetsAt: string | null;
+}
+
+/** The vendor's three panels for one account, as the console route serves them. */
+export interface XingchiAccountStats {
+  readonly email: string;
+  readonly dedicatedQuota: XingchiDedicatedQuota;
+  readonly rebates: XingchiRebates;
+  readonly wheel: XingchiWheel;
+}
+
+/**
+ * Reads one account's vendor statistics. The route rotates that account's
+ * session (refresh tokens are single-use), so the query only runs while a row
+ * has its dialog open.
+ */
+export function useXingchiAccountStats(email: string | null) {
+  return useQuery({
+    queryKey: queryKeys.quota.xingchiAccountStats(email ?? ""),
+    queryFn: (context) =>
+      consoleRequest<XingchiAccountStats>(
+        `/quota/xingchi-account-stats?email=${encodeURIComponent(email ?? "")}`,
+        { signal: querySignal(context) },
+      ),
+    enabled: email !== null && email.length > 0,
+    staleTime: 20_000,
+    retry: false,
+  });
+}
+
+/** Whether the gateway can drive a local browser for a server-side login. */
+export interface XingchiLinkOptions {
+  readonly browser: boolean;
+}
+
+export function useXingchiLinkOptions(enabled: boolean) {
+  return useQuery({
+    queryKey: queryKeys.quota.xingchiLinkOptions(),
+    queryFn: (context) =>
+      consoleRequest<XingchiLinkOptions>("/quota/xingchi-account-link", {
+        signal: querySignal(context),
+      }),
+    enabled,
+    staleTime: 60_000,
+    retry: false,
+  });
+}
+
+export interface XingchiLinkRequest {
+  readonly providerAccountId?: string;
+  readonly email?: string;
+  readonly accessToken?: string;
+  readonly refreshToken?: string;
+  readonly password?: string;
+  readonly rememberPassword?: boolean;
+}
+
+export interface XingchiLinkResponse {
+  readonly ok: boolean;
+  readonly auth: "session";
+  readonly email: string;
+  readonly plan: string;
+  readonly balance: number | null;
+}
+
+/**
+ * Links a vendor dashboard session to an existing provider account.
+ *
+ * Both branches rotate nothing on their own: the paste path stores the pair it
+ * was given, and the password path performs one login the operator asked for.
+ */
+export function useLinkXingchiSession() {
+  const queryClient = useQueryClient();
+  return useMutation<XingchiLinkResponse, ApiErrorShape, XingchiLinkRequest>({
+    mutationFn: (request) =>
+      consoleRequest<XingchiLinkResponse>("/quota/xingchi-account-link", {
+        method: "POST",
+        body: JSON.stringify(request),
+      }),
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.quota.xingchiBalance() }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.providers.all }),
+      ]);
+      queryClient.invalidateQueries({ queryKey: ["console", "quota", "xingchi-account-stats"] });
+    },
+  });
 }
 
 /** Reads the persisted auto-claim toggle plus the scheduler's last/next run. */

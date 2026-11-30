@@ -215,6 +215,17 @@ dbDescribe("telemetry lifetime aggregates", () => {
   test("reads the latest captured user prompt once the tenant opts into payload capture", async () => {
     const keyId = randomUUID();
     const requestId = randomUUID();
+    await db.insert(apiKeys).values({
+      id: keyId,
+      tenantId,
+      keyHash: `hash-${keyId}`,
+      issuedClientIp: "198.51.100.44",
+      issuedClientIpKey: `v4:${keyId}`,
+      keyMode: "share",
+      parentKeyId,
+      label: "prompt capture child",
+      scopes: ["routing:invoke"],
+    });
     await db
       .insert(consoleSettings)
       .values({ tenantId, preferences: { telemetryPayloads: "bounded" } })
@@ -258,5 +269,20 @@ dbDescribe("telemetry lifetime aggregates", () => {
     expect(detail.requests[0]?.requestId).toBe(requestId);
     expect(detail.requests[0]?.prompt).toBe("Explain the offset drift.");
     expect(detail.requests[0]?.promptTruncated).toBe(false);
+
+    const publicActivity = await createShareUsagePort(db).getPublicShareActivity(tenantId, parentKeyId);
+    expect(publicActivity.requests.some((event) => event.requestId === requestId)).toBe(true);
+    expect(publicActivity.requests.every((event) => !Object.hasOwn(event, "prompt"))).toBe(true);
+    expect(JSON.stringify(publicActivity)).not.toContain("Explain the offset drift.");
+
+    await db
+      .update(consoleSettings)
+      .set({ preferences: { telemetryPayloads: "none" } })
+      .where(eq(consoleSettings.tenantId, tenantId));
+    bumpSettingsRevision();
+    const disabledDetail = await createShareUsagePort(db).getSharedKeyDetail(tenantId, keyId);
+    expect(disabledDetail.promptCaptureEnabled).toBe(false);
+    expect(disabledDetail.requests).toHaveLength(1);
+    expect(disabledDetail.requests.every((event) => !Object.hasOwn(event, "prompt"))).toBe(true);
   });
 });

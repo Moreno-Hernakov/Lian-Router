@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
 import {
   fetchAutoClawExpirySummary,
   fetchAutoClawLedger,
@@ -54,6 +54,14 @@ describe("fetchAutoClawLedger", () => {
 });
 
 describe("fetchAutoClawExpirySummary", () => {
+  beforeEach(() => {
+    setSystemTime(NOW);
+  });
+
+  afterEach(() => {
+    setSystemTime();
+  });
+
   test("buckets expired grants by expiry day and nets the debits out", async () => {
     const fetcher = ledgerFetcher([
       [

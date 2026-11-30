@@ -389,11 +389,29 @@ lianrouter init    # writes or migrates the starter .env
 An operator's own `DATABASE_URL` is never replaced, and a file that already
 starts is left byte-identical.
 
+
 A missing value fails before the gateway is spawned, naming the file and the
 variables; see [cli/CLI.md](cli/CLI.md#configuring-an-installed-copy) for
 precedence and the encryption-key encoding. A gateway that is configured but
 cannot start still reports its own logged error line instead of a bare health
 timeout.
+
+### Releasing
+
+A version ships to two places — the npm package and the self-hosted gateway on
+the VPS — and both must report the same version before the release counts.
+
+```bash
+bun run deploy:release -- <version>
+```
+
+That one command builds, publishes to npm, creates the GitHub release with the
+`lianrouter-win32-x64.zip` asset, deploys the tag to the VPS, updates the local
+install with `lianrouter update`, and then verifies both hosts: `/health`, the
+xingchi quota routes, and a grep for the release's dashboard marker. It exits
+non-zero if either host lags, and it is idempotent — re-running resumes from the
+first step that has not already landed. Add `--dry-run` to print every step
+without touching a host.
 
 The tray is the way to leave the gateway running without a console window:
 `lianrouter tray`, or the menu's **Hide to Tray** row, starts the gateway, hides

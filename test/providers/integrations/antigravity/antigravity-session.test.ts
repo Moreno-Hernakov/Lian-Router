@@ -38,7 +38,7 @@ function mockFetch(captured: Record<string, unknown>[]): typeof fetch {
 
 function request(overrides: Partial<CanonicalRequest> = {}): CanonicalRequest {
   return {
-    model: "claude-sonnet-4-5",
+    model: "claude-sonnet-4-6",
     messages: [{ role: "user", content: [{ kind: "text", text: "hello" }] }],
     generation_controls: {},
     stream: false,
@@ -51,7 +51,7 @@ function request(overrides: Partial<CanonicalRequest> = {}): CanonicalRequest {
 function candidate(): ProviderDispatchTarget {
   return {
     provider_id: "antigravity",
-    model_id: "claude-sonnet-4-5",
+    model_id: "claude-sonnet-4-6",
     wire_family: "chat",
     endpoint_path: "/v1internal:generateContent",
     capabilities: {},
@@ -85,6 +85,30 @@ function requestOf(payload: Record<string, unknown>): Record<string, unknown> {
 }
 
 describe("antigravity session stickiness", () => {
+  test("Hydrogen dispatch encodes live deployment IDs without effort suffixes", async () => {
+    const captured: Record<string, unknown>[] = [];
+    const adapter = new AntigravityAdapter({ fetch: mockFetch(captured) });
+    const variants: readonly (readonly [string, string])[] = [
+      ["gemini-4-hydrogen", "gemini-4-hydrogen-high"],
+      ...["low", "medium", "high", "xhigh", "tiered-high", "tiered-xhigh", "sonar"].map(
+        (effort): readonly [string, string] => [`gemini-4-hydrogen-${effort}`, `gemini-4-hydrogen-${effort}`],
+      ),
+    ];
+    for (const [modelId, wireId] of variants) {
+      const events = await collect(adapter.dispatch(
+        request({ model: modelId }),
+        { ...candidate(), model_id: modelId },
+        context(),
+      ));
+      expect(events.at(-1)).toMatchObject({ state: "complete" });
+      const envelope = envelopeOf(captured);
+      expect(envelope["model"]).toBe(wireId);
+      const expectedOutput = wireId.endsWith("sonar") ? 65_536 : 262_144;
+      expect(requestOf(envelope)["generationConfig"]).toMatchObject({ maxOutputTokens: expectedOutput });
+    }
+    expect(captured).toHaveLength(variants.length);
+  });
+
   test("consecutive turns share ids and increment the step", async () => {
     const captured: Record<string, unknown>[] = [];
     const adapter = new AntigravityAdapter({ fetch: mockFetch(captured) });
@@ -248,6 +272,6 @@ describe("antigravity session helpers", () => {  test("signedAntigravitySessionI
   test("antigravityThinkingBudget follows effort tiers", () => {
     expect(antigravityThinkingBudget("gemini-2.5-pro")).toBeUndefined();
     expect(antigravityThinkingBudget("gemini-3-flash-low")).toBe(1_000);
-    expect(antigravityThinkingBudget("claude-sonnet-4-5")).toBe(10_000);
+    expect(antigravityThinkingBudget("claude-sonnet-4-6")).toBe(10_000);
   });
 });

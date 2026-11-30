@@ -1,5 +1,82 @@
 # Changelog
 
+## 2.4.20
+
+### Headless hosts can run the vendor login too
+
+The browser lookup only knew `/usr/bin/chromium` and `/usr/bin/google-chrome`, so a Linux server
+with Ubuntu's `chromium-browser` (or a snap install) reported "no local Chrome or Edge" and the
+Log in button had nothing to drive. Both paths are candidates now, and a host with no `DISPLAY`
+launches the browser with `--headless=new --no-sandbox --disable-dev-shm-usage`, which is what a
+systemd unit can actually run.
+
+## 2.4.19
+
+### The link dialog's Log in button is never gated on an unresolved probe
+
+The browser check defaulted to "no browser" while its request was still in flight, so the primary
+button was disabled and the password tab announced a missing Chrome on a gateway that has one.
+Only an answered "no" hides the password path now; an unanswered or failed probe keeps the button
+live, names itself as unknown, and offers a retry.
+
+## 2.4.18
+
+### One vendor account is one row
+
+The xingchi card listed provider accounts and vendor sessions as separate rows, so four API-key
+accounts plus four dashboard sessions read as eight against an Accounts card that said "4 total".
+`provider_accounts` is now the canonical row set: a session binds to a row by the address stored on
+that row, or by a label that exactly matches the session email. No fuzzy matching. A session nobody
+claims keeps its live balance but renders in a collapsed "Vendor sessions without an API key"
+subsection, so the default view is one row per account.
+
+### Email and password log in to the vendor dashboard
+
+The `sk-` key only authenticates inference; quota, check-in and stats live behind the dashboard
+session. The link dialog now drives the locally installed Chrome or Edge over the DevTools Protocol:
+it fills the vendor form, waits for Cloudflare Turnstile, reads the session from the vendor's own
+storage and binds it to the account. A 90-second timebox, a typed error for each failure mode, and a
+full teardown that leaves no browser process behind. Pasting a token pair stays available as the
+fallback when no browser is installed, and the captured session is stored in the same shape the
+existing accounts file uses.
+
+## 2.4.14
+
+### Antigravity model fetches use the account's live roster
+
+Hydrogen requests now use exact deployment IDs, including the default `gemini-4-hydrogen-high`;
+they no longer append effort suffixes that the service does not recognize. Fetch models preserves
+the account's enabled deployment IDs and metadata, filters disabled deployments, and replaces stale
+automatically managed rows. Manual rows and their enabled state remain operator-owned, and the live
+roster is retained across restarts. The bundled catalog remains the first-run fallback.
+
+### Windows tray keeps the whole local stack alive
+
+Hide to Tray now waits for a detached owner to publish its control handshake,
+keep the tray alive, and pass database-backed readiness before returning to the
+terminal. PostgreSQL starts through `pg_ctl` outside the foreground console;
+the launcher waits for the starter's exit without waiting on pipe handles
+inherited by the postmaster. Tray recovery resolves the sibling npm `cli.js`
+entry and restores the original gateway port.
+
+### Restricted console pages can recheck access
+
+The Access Restricted screen now links back through the normal session guard.
+After a lockout expires or local dependencies recover, users can check access
+again without editing a stale `/console/banned` URL. Authentication and lockout
+checks remain enforced by the server.
+
+### Captured prompts and Windows launcher types
+
+Owner-only shared-key activity now extracts captured prompts from the request
+inside the payload envelope. Public activity still omits prompts, and turning
+capture off hides them from owner detail. Windows tray pointer declarations now
+accept addresses returned by Bun's `ptr()` alongside buffers and null.
+
+Release checks also compare migrated database columns and foreign keys with the
+canonical schema, freeze time-dependent expiry fixtures, and use the configured
+client-version fallback instead of a stale hardcoded version.
+
 ## 2.4.13
 
 ### A capped upstream no longer kills the conversation it was refusing
