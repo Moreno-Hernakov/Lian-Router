@@ -4,6 +4,7 @@ import {
   ChevronRight,
   Download,
   FlaskConical,
+  Link2,
   Loader2,
   LockOpen,
   Pencil,
@@ -20,6 +21,7 @@ import { Button } from "../../components/ui/button";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { HealthEventsModal } from "../../components/HealthEventsModal";
 import { AccountProbeDialog, type AccountProbeModel } from "./AccountProbeDialog";
+import { XingchiLinkSessionDialog } from "./XingchiLinkSessionDialog";
 import { Dialog } from "../../components/ui/dialog";
 import { Input } from "../../components/ui/input";
 import { Select } from "../../components/ui/select";
@@ -226,6 +228,7 @@ function AccountRow({
   onToggleSelect,
   onDelete,
   onRelogin,
+  onLink,
   models,
   modelsLoading,
 }: {
@@ -238,6 +241,8 @@ function AccountRow({
   readonly onDelete: (account: ProviderAccountResponse) => void;
   /** Starts the OAuth re-login flow for this account (AutoClaw only). */
   readonly onRelogin?: (account: ProviderAccountResponse) => void;
+  /** Opens the vendor-session link dialog (xingchi only). */
+  readonly onLink?: (account: ProviderAccountResponse) => void;
   /** The provider's catalog, loaded once by the list for every probe dialog. */
   readonly models: readonly AccountProbeModel[];
   readonly modelsLoading: boolean;
@@ -588,6 +593,21 @@ function AccountRow({
               title="Clear cooldown / restore active status"
             />
           ) : null}
+          {onLink !== undefined ? (
+            <Button
+              size="icon"
+              variant="secondary"
+              icon={<Link2 size={12} />}
+              label="Link session"
+              aria-label={`Link vendor session for ${label}`}
+              onClick={() => onLink(account)}
+              title={
+                account.accountEmail
+                  ? `Vendor session linked as ${account.accountEmail} — relink or refresh it`
+                  : "Link the vendor dashboard session to read quota, check-in and stats"
+              }
+            />
+          ) : null}
           <Button
             size="icon"
             variant="danger"
@@ -688,6 +708,9 @@ export function AccountsList({
   // One catalog query for the whole list: every row's probe dialog picks from
   // the same enabled models, so rows must not each fetch their own copy.
   const modelsQuery = useProviderModels(providerId);
+  // Only xingchi accounts carry a vendor dashboard session behind them; every
+  // other provider's credential is already the whole story.
+  const isXingchi = providerId.trim().toLowerCase() === "xingchi";
   const models = useMemo<readonly AccountProbeModel[]>(
     () => modelsQuery.data ?? [],
     [modelsQuery.data],
@@ -697,6 +720,7 @@ export function AccountsList({
     [poolsQuery.data],
   );
   const [query, setQuery] = useState("");
+  const [linkTarget, setLinkTarget] = useState<ProviderAccountResponse | null>(null);
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [sortKey, setSortKey] = useState<AccountSortKey>("createdAt");
   const [sortAsc, setSortAsc] = useState(true);
@@ -953,6 +977,7 @@ export function AccountsList({
             onToggleSelect={toggleSelect}
             onDelete={onDelete}
             onRelogin={onRelogin}
+            {...(isXingchi ? { onLink: setLinkTarget } : {})}
             models={models}
             modelsLoading={modelsQuery.isPending}
           />
@@ -1033,6 +1058,17 @@ export function AccountsList({
         confirmLabel="Delete"
         danger
       />
+      <XingchiLinkSessionDialog
+        open={linkTarget !== null}
+        providerAccountId={linkTarget?.id ?? null}
+        defaultEmail={linkTarget?.accountEmail ?? null}
+        onClose={() => setLinkTarget(null)}
+        onLinked={() => {
+          setLinkTarget(null);
+          void queryClient.invalidateQueries({ queryKey: queryKeys.providers.accounts(providerId) });
+          void queryClient.invalidateQueries({ queryKey: queryKeys.quota.all });
+        }}
+      />
     </Stack>
   );
 }
@@ -1052,6 +1088,8 @@ export function AddAccountModal({
   const [label, setLabel] = useState("");
   const [secret, setSecret] = useState("");
   const [batchSubmitting, setBatchSubmitting] = useState(false);
+  const [createdAccount, setCreatedAccount] = useState<ProviderAccountResponse | null>(null);
+  const [linkOpen, setLinkOpen] = useState(false);
   const [egress, setEgress] = useState(GROUP_EGRESS);
   const poolsQuery = useNetworkPools();
   const poolOptions = useMemo<readonly NetworkPoolOption[]>(
@@ -1105,11 +1143,17 @@ export function AddAccountModal({
           },
         },
         {
-          onSuccess: () => {
+          onSuccess: (account) => {
             toast.success(
               "Account connected",
               `New ${entry.kind === "oauth" ? "OAuth" : "API key"} account registered successfully`,
             );
+            // Xingchi keys route inference only; offer the session link that
+            // unlocks quota/check-in, without blocking the add flow.
+            if (providerId === "xingchi" && entry.kind === "api_key") {
+              setCreatedAccount(account);
+              return;
+            }
             onClose();
           },
           onError: (err) =>
@@ -1162,6 +1206,35 @@ export function AddAccountModal({
           gap: "10px",
         }}
       >
+        {createdAccount !== null ? (
+          <div
+            style={{
+              display: "flex",
+              flexDirection: "column",
+              gap: "6px",
+              padding: "10px 12px",
+              border: "1px solid var(--inner-border)",
+              borderRadius: "10px",
+              background: "var(--surface-2)",
+            }}
+          >
+            <span style={{ fontSize: "12.5px", fontWeight: 600, color: "var(--text-primary)" }}>
+              Add vendor session to see quota/check-in
+            </span>
+            <span style={{ fontSize: "11.5px", color: "var(--text-secondary)" }}>
+              The key routes inference; the vendor&apos;s quota and daily check-in need a dashboard
+              session for this account.
+            </span>
+            <Inline gap="8px">
+              <Button variant="primary" size="sm" onClick={() => setLinkOpen(true)}>
+                Link session
+              </Button>
+              <Button variant="secondary" size="sm" onClick={onClose}>
+                Later
+              </Button>
+            </Inline>
+          </div>
+        ) : null}
         {!isBatch && (
           <Input
             label="Account label (optional)"
@@ -1296,6 +1369,17 @@ export function AddAccountModal({
           </Button>
         </Inline>
       </div>
+      <XingchiLinkSessionDialog
+        open={linkOpen && createdAccount !== null}
+        providerAccountId={createdAccount?.id ?? null}
+        defaultEmail={createdAccount?.accountEmail ?? null}
+        onClose={() => setLinkOpen(false)}
+        onLinked={() => {
+          setLinkOpen(false);
+          setCreatedAccount(null);
+          onClose();
+        }}
+      />
     </Dialog>
   );
 }

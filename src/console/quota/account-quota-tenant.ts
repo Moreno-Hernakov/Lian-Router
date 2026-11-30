@@ -49,6 +49,9 @@ import {
 } from "../../providers/integrations/zcode/zcode-claim";
 import {
   claimCheckin as claimXingchiCheckin,
+  listSessions as listXingchiSessions,
+  persistLinkedSession as persistXingchiSession,
+  readProfile as readXingchiProfile,
   refreshAccount as refreshXingchiAccount,
   refreshAllAccounts as refreshXingchiAccounts,
   type XingchiClaimResult,
@@ -56,6 +59,13 @@ import {
 import { readXingchiAccountStats } from "../../providers/integrations/xingchi/xingchi-stats";
 import { readXingchiBalanceSnapshot } from "../../providers/integrations/xingchi/xingchi-balance-snapshot";
 import { mergeXingchiAccounts } from "../../providers/integrations/xingchi/xingchi-account-list";
+import {
+  loginAndValidate as loginXingchiPassword,
+  inspectAccessToken as inspectXingchiAccessToken,
+  rememberPassword as rememberXingchiPassword,
+  validateAccessToken as validateXingchiAccessToken,
+} from "../../providers/integrations/xingchi/xingchi-link";
+import { findLocalBrowser } from "../../providers/integrations/xingchi/xingchi-browser-login";
 import {
   describeXingchiAutoClaim,
   runXingchiAutoClaim,
@@ -343,7 +353,7 @@ export function registerAccountQuotaTenantRoutes(
     })
     .get("/quota/xingchi-balance", async ({ request }) => {
       const access = requireTenantScope(accessResolver(request), "dashboard:read");
-      const [snapshot, stored] = await Promise.all([
+      const [snapshot, stored, sessions] = await Promise.all([
         readXingchiBalanceSnapshot(),
         db
           .select({
@@ -360,7 +370,13 @@ export function registerAccountQuotaTenantRoutes(
               eq(providerAccounts.providerId, "xingchi"),
             ),
           ),
+        listXingchiSessions(),
       ]);
+      const accessByEmail = new Map(
+        sessions
+          .filter((session) => typeof session.access_token === "string")
+          .map((session) => [session.email.toLowerCase(), session.access_token as string]),
+      );
       const merged = mergeXingchiAccounts(
         snapshot?.accounts ?? [],
         stored.map((row) => ({
@@ -370,9 +386,178 @@ export function registerAccountQuotaTenantRoutes(
           status: row.status,
           hasCredential: row.credentialCiphertext !== null,
         })),
+        sessions.map((session) => session.email),
       );
-      return { ...merged, updatedAt: snapshot?.updatedAt ?? null };
+      // A freshly linked session has no snapshot row yet. Reading the profile
+      // with its cached access token is a live read, not a rotation, and it is
+      // what makes the row show a balance the moment linking succeeds. Unbound
+      // sessions get the same read so the collapsed subsection is not blank.
+      const withLiveProfile = async <
+        T extends {
+          readonly email: string | null;
+          readonly balance: number | null;
+          readonly status: string | null;
+        },
+      >(
+        row: T,
+      ): Promise<T> => {
+        if (row.balance !== null || row.email === null) return row;
+        const access = accessByEmail.get(row.email.toLowerCase());
+        if (access === undefined) return row;
+        const profile = await readXingchiProfile(access);
+        if (profile === null) return row;
+        return {
+          ...row,
+          balance: typeof profile["balance"] === "number" ? profile["balance"] : null,
+          status: typeof profile["status"] === "string" ? profile["status"] : row.status,
+        };
+      };
+      const [accounts, unboundSessions] = await Promise.all([
+        Promise.all(merged.accounts.map(withLiveProfile)),
+        Promise.all(merged.unboundSessions.map(withLiveProfile)),
+      ]);
+      const live = [
+        ...accounts.filter((account) => account.auth === "session"),
+        ...unboundSessions,
+      ];
+      return {
+        ...merged,
+        accounts,
+        unboundSessions,
+        totalBalance: live.reduce((sum, account) => sum + (account.balance ?? 0), 0),
+        healthy: live.filter((account) => account.error === null).length,
+        total: accounts.length,
+        updatedAt: snapshot?.updatedAt ?? null,
+      };
     })
+    .get("/quota/xingchi-account-link", async ({ request }) => {
+      requireTenantScope(accessResolver(request), "dashboard:read");
+      return { browser: findLocalBrowser() !== null };
+    })
+    .post(
+      "/quota/xingchi-account-link",
+      {
+        body: t.Union([
+          t.Object({
+            providerAccountId: t.Optional(t.String()),
+            email: t.Optional(t.String()),
+            accessToken: t.String(),
+            refreshToken: t.Optional(t.String()),
+            rememberPassword: t.Optional(t.Boolean()),
+          }),
+          t.Object({
+            providerAccountId: t.Optional(t.String()),
+            email: t.String(),
+            password: t.String(),
+            rememberPassword: t.Optional(t.Boolean()),
+          }),
+        ]),
+      },
+      async ({ request, body, set }) => {
+        const access = requireTenantScope(accessResolver(request), "dashboard:write");
+        const rows = await db
+          .select({
+            id: providerAccounts.id,
+            email: providerAccounts.accountEmail,
+            label: providerAccounts.label,
+          })
+          .from(providerAccounts)
+          .where(
+            and(
+              eq(providerAccounts.tenantId, access.tenantId),
+              eq(providerAccounts.providerId, "xingchi"),
+            ),
+          );
+        const requestedId = "providerAccountId" in body ? body.providerAccountId : undefined;
+        const requestedEmail = "email" in body ? body.email : undefined;
+        const target =
+          requestedId !== undefined
+            ? rows.find((row) => row.id === requestedId)
+            : requestedEmail !== undefined
+              ? rows.find(
+                  (row) => (row.email ?? "").toLowerCase() === requestedEmail.trim().toLowerCase(),
+                )
+              : undefined;
+        if (target === undefined) {
+          set.status = 404;
+          return { error: "xingchi provider account not found", code: "not_found" };
+        }
+
+        let linked: {
+          email: string;
+          plan: string;
+          balance: number | null;
+          accessToken: string;
+          refreshToken: string | null;
+          expiresAt: string;
+          bnd: string | null;
+        };
+        let remember: { email: string; password: string } | null = null;
+        if ("password" in body) {
+          const result = await loginXingchiPassword(body.email, body.password);
+          if (!result.ok) {
+            set.status =
+              result.code === "browser_unavailable"
+                ? 503
+                : result.code === "bad_credentials"
+                  ? 401
+                  : result.code === "timeout"
+                    ? 504
+                    : 502;
+            return { error: result.error, code: result.code };
+          }
+          linked = result.session;
+          if (body.rememberPassword === true) remember = { email: linked.email, password: body.password };
+        } else {
+          const precheck = inspectXingchiAccessToken(body.accessToken);
+          if (!precheck.ok) {
+            set.status = 400;
+            return { error: precheck.error, code: precheck.code };
+          }
+          const result = await validateXingchiAccessToken(body.accessToken, body.refreshToken ?? null);
+          if (!result.ok) {
+            set.status =
+              result.code === "invalid_token" || result.code === "token_expired" ? 400 : 401;
+            return { error: result.error, code: result.code };
+          }
+          linked = result.session;
+        }
+
+        // A row already tied to another address is not relinkable by token: the
+        // operator must relink that address, or the merge would show one
+        // account's quota under another account's key.
+        if (
+          target.email !== null &&
+          target.email.toLowerCase() !== linked.email.toLowerCase()
+        ) {
+          set.status = 409;
+          return {
+            error: `this account is linked to ${target.email}; relink that address`,
+            code: "email_mismatch",
+          };
+        }
+
+        await persistXingchiSession({
+          email: linked.email,
+          accessToken: linked.accessToken,
+          ...(linked.refreshToken !== null ? { refreshToken: linked.refreshToken } : {}),
+          expiresAt: linked.expiresAt,
+          ...(linked.bnd !== null ? { bnd: linked.bnd } : {}),
+        });
+        if (remember !== null) await rememberXingchiPassword(remember.email, remember.password);
+        await db
+          .update(providerAccounts)
+          .set({ accountEmail: linked.email })
+          .where(eq(providerAccounts.id, target.id));
+        return {
+          ok: true,
+          auth: "session",
+          email: linked.email,
+          plan: linked.plan,
+          balance: linked.balance,
+        };
+      },
+    )
     .get(
       "/quota/xingchi-account-stats",
       { query: t.Object({ email: t.String() }) },
