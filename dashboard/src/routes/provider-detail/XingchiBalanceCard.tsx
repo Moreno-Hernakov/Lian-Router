@@ -10,7 +10,7 @@
  * no rows. The card renders that state as an empty snapshot, not a zero
  * balance — a zero would read as "spent", which is a different fact.
  */
-import { BarChart3, Check, CalendarCheck, Loader2, Power, RefreshCw } from "lucide-react";
+import { BarChart3, CalendarCheck, Check, ChevronRight, Link2, Loader2, Power, RefreshCw } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
@@ -27,9 +27,11 @@ import {
   type XingchiAccountBalance,
   type XingchiCheckinOutcome,
   type XingchiCheckinState,
+  type XingchiUnboundSession,
 } from "../../lib/hooks/quota";
 import { toast } from "../../lib/toast";
 import { XingchiStatsDialog } from "./XingchiStatsDialog";
+import { XingchiLinkSessionDialog } from "./XingchiLinkSessionDialog";
 
 export function supportsXingchiBalance(providerId: string): boolean {
   return providerId.trim().toLowerCase() === "xingchi";
@@ -79,11 +81,13 @@ function XingchiAccountRow({
   busy,
   onCheckin,
   onStats,
+  onLink,
 }: {
   readonly account: XingchiAccountBalance;
   readonly busy: boolean;
   readonly onCheckin: (email: string) => void;
   readonly onStats: (account: XingchiAccountBalance) => void;
+  readonly onLink: (account: XingchiAccountBalance) => void;
 }): ReactNode {
   const state = checkinState(account.checkin);
   const settled = account.checkin !== null && (!account.checkin.enabled || account.checkin.claimedToday);
@@ -124,6 +128,17 @@ function XingchiAccountRow({
             recharged {formatMoney(account.totalRecharged)}
           </span>
         </div>
+        {account.providerAccountId !== null && account.auth !== "session" ? (
+          <Button
+            variant="secondary"
+            size="sm"
+            icon={<Link2 size={13} />}
+            onClick={() => onLink(account)}
+            title={`Link the vendor dashboard session for ${name} to read quota and check-in`}
+          >
+            Link session
+          </Button>
+        ) : null}
         <Button
           variant="secondary"
           size="sm"
@@ -164,6 +179,89 @@ function XingchiAccountRow({
   );
 }
 
+/**
+ * Vendor sessions with no provider account claiming them.
+ *
+ * Collapsed by default and collapsed again on every load: the default view has
+ * to be one row per account, so a session that is merely parked here must not
+ * inflate the count the operator reads. The balance is real, which is why the
+ * subsection exists at all instead of dropping the row.
+ */
+function UnboundSessions({ sessions }: { readonly sessions: readonly XingchiUnboundSession[] }): ReactNode {
+  const [open, setOpen] = useState(false);
+  if (sessions.length === 0) return null;
+  const total = sessions.reduce((sum, session) => sum + (session.balance ?? 0), 0);
+  return (
+    <div
+      style={{
+        border: "1px dashed var(--border)",
+        borderRadius: "8px",
+        padding: "6px 10px",
+        display: "flex",
+        flexDirection: "column",
+        gap: "6px",
+      }}
+    >
+      <button
+        type="button"
+        onClick={() => setOpen((current) => !current)}
+        aria-expanded={open}
+        style={{
+          display: "flex",
+          alignItems: "center",
+          gap: "6px",
+          background: "none",
+          border: 0,
+          padding: 0,
+          cursor: "pointer",
+          color: "var(--text-secondary)",
+          fontSize: "12px",
+          textAlign: "left",
+        }}
+      >
+        <ChevronRight
+          size={13}
+          style={{ transform: open ? "rotate(90deg)" : "none", transition: "transform 120ms" }}
+        />
+        Vendor sessions without an API key ({sessions.length})
+        <span style={{ color: "var(--text-tertiary)" }}>· {formatMoney(total)}</span>
+      </button>
+      {open ? (
+        <div style={{ display: "grid", gap: "6px" }}>
+          <p style={{ margin: 0, fontSize: "11px", color: "var(--text-tertiary)" }}>
+            These dashboard sessions are live but not bound to an account row. Add an API key for
+            one, or link it from that account&apos;s row, and it moves up.
+          </p>
+          {sessions.map((session) => (
+            <div
+              key={session.email}
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: "10px",
+                padding: "6px 8px",
+                borderRadius: "6px",
+                background: "var(--surface-muted)",
+              }}
+            >
+              <span style={{ fontSize: "12.5px", color: "var(--text-primary)", minWidth: 0 }}>
+                {session.email}
+              </span>
+              <Inline gap="10px">
+                <span style={{ fontSize: "12.5px", fontWeight: 600 }}>
+                  {formatMoney(session.balance)}
+                </span>
+                <Badge tone="info">unbound</Badge>
+              </Inline>
+            </div>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 function summarize(results: readonly XingchiCheckinOutcome[]): string {
   let claimed = 0;
   let already = 0;
@@ -190,6 +288,7 @@ export function XingchiBalanceCard({ providerId }: { readonly providerId: string
   const setAutoClaim = useSetXingchiAutoClaim();
   const [summary, setSummary] = useState<string | null>(null);
   const [statsAccount, setStatsAccount] = useState<XingchiAccountBalance | null>(null);
+  const [linkAccount, setLinkAccount] = useState<XingchiAccountBalance | null>(null);
   const autoEnabled = autoClaim.data?.enabled === true;
 
   if (!supportsXingchiBalance(providerId)) return null;
@@ -197,6 +296,7 @@ export function XingchiBalanceCard({ providerId }: { readonly providerId: string
   const data = balance.data;
   const available = data?.available !== false;
   const accounts = data?.accounts ?? [];
+  const unbound = data?.unboundSessions ?? [];
 
   const runCheckin = (email?: string) => {
     checkin.mutate(email === undefined ? {} : { email }, {
@@ -331,10 +431,12 @@ export function XingchiBalanceCard({ providerId }: { readonly providerId: string
                     busy={checkin.isPending && checkin.variables?.email === account.email}
                     onCheckin={runCheckin}
                     onStats={setStatsAccount}
+                    onLink={setLinkAccount}
                   />
                 ))}
               </div>
             )}
+            <UnboundSessions sessions={unbound} />
             <p style={{ margin: 0, fontSize: "11px", color: "var(--text-tertiary)" }}>
               Updated {formatRelative(data?.updatedAt)}
             </p>
@@ -342,6 +444,13 @@ export function XingchiBalanceCard({ providerId }: { readonly providerId: string
         )}
       </CardBody>
     </Card>
+    <XingchiLinkSessionDialog
+      open={linkAccount !== null}
+      providerAccountId={linkAccount?.providerAccountId ?? null}
+      defaultEmail={linkAccount?.email ?? null}
+      onClose={() => setLinkAccount(null)}
+      onLinked={() => void balance.refetch()}
+    />
     <XingchiStatsDialog
       open={statsAccount !== null}
       email={statsAccount?.email ?? null}

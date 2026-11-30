@@ -69,6 +69,45 @@ const MIXED: XingchiBalanceResponse = {
   total: 2,
 };
 
+/**
+ * The exact shape the operator reported: four API-key rows plus four vendor
+ * sessions, which rendered as eight rows against an Accounts card that said
+ * "4 total". The card must show four rows and tuck the sessions away.
+ */
+const FOUR_KEYS_FOUR_SESSIONS: XingchiBalanceResponse = {
+  available: true,
+  updatedAt: null,
+  accounts: Array.from({ length: 4 }, (_, index) => ({
+    email: null,
+    label: "xingchi account",
+    providerAccountId: `acct-key-${index}`,
+    auth: "api_key_only" as const,
+    balance: null,
+    frozen: null,
+    totalRecharged: null,
+    status: "active",
+    checkin: null,
+    error: null,
+  })),
+  unboundSessions: [
+    "liaan.isforgaming@example.com",
+    "projectrexoo@example.com",
+    "rexprojectreact@example.com",
+    "sutsujinsunarko22@example.com",
+  ].map((email) => ({
+    email,
+    balance: 12.5,
+    frozen: 0,
+    totalRecharged: 0,
+    status: "active",
+    checkin: null,
+    error: null,
+  })),
+  totalBalance: 50,
+  healthy: 4,
+  total: 4,
+};
+
 describe("xingchi balance card", () => {
   test("API-key-only account renders with a session-not-linked badge and no balance", () => {
     const markup = renderWithBalance(API_KEY_ONLY);
@@ -88,6 +127,23 @@ describe("xingchi balance card", () => {
     expect(markup).toContain("xingchi account");
     expect(markup).toContain("Total balance $42.50");
     expect(markup).toContain("1/2 healthy");
+  });
+
+  test("four keys plus four sessions renders four rows and a collapsed subsection", () => {
+    const markup = renderWithBalance(FOUR_KEYS_FOUR_SESSIONS);
+    // Four provider rows, matching the Accounts card's "4 total".
+    expect(markup.match(/session not linked/g) ?? []).toHaveLength(4);
+    expect(markup).toContain("4/4 healthy");
+    // The unbound sessions are announced but not rendered as rows.
+    expect(markup).toContain("Vendor sessions without an API key (4)");
+    expect(markup).not.toContain("liaan.isforgaming@example.com");
+    // Total counts the live sessions even though they are collapsed.
+    expect(markup).toContain("Total balance $50.00");
+  });
+
+  test("an API-key row offers a Link session action", () => {
+    const markup = renderWithBalance(API_KEY_ONLY);
+    expect(markup).toContain("Link session");
   });
 
   test("zero accounts still shows the account-level empty state", () => {
