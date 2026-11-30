@@ -49,10 +49,13 @@ import {
 } from "../../providers/integrations/zcode/zcode-claim";
 import {
   claimCheckin as claimXingchiCheckin,
+  refreshAccount as refreshXingchiAccount,
   refreshAllAccounts as refreshXingchiAccounts,
   type XingchiClaimResult,
 } from "../../providers/integrations/xingchi/xingchi-session";
+import { readXingchiAccountStats } from "../../providers/integrations/xingchi/xingchi-stats";
 import { readXingchiBalanceSnapshot } from "../../providers/integrations/xingchi/xingchi-balance-snapshot";
+import { mergeXingchiAccounts } from "../../providers/integrations/xingchi/xingchi-account-list";
 import {
   describeXingchiAutoClaim,
   runXingchiAutoClaim,
@@ -339,13 +342,69 @@ export function registerAccountQuotaTenantRoutes(
       return { providers: providersSummary, accounts, refreshing };
     })
     .get("/quota/xingchi-balance", async ({ request }) => {
-      requireTenantScope(accessResolver(request), "dashboard:read");
-      const snapshot = await readXingchiBalanceSnapshot();
-      if (snapshot === null) {
-        return { available: false, accounts: [], totalBalance: 0, healthy: 0, total: 0 };
-      }
-      return { available: true, ...snapshot };
+      const access = requireTenantScope(accessResolver(request), "dashboard:read");
+      const [snapshot, stored] = await Promise.all([
+        readXingchiBalanceSnapshot(),
+        db
+          .select({
+            id: providerAccounts.id,
+            email: providerAccounts.accountEmail,
+            label: providerAccounts.label,
+            status: providerAccounts.status,
+            credentialCiphertext: providerAccounts.credentialCiphertext,
+          })
+          .from(providerAccounts)
+          .where(
+            and(
+              eq(providerAccounts.tenantId, access.tenantId),
+              eq(providerAccounts.providerId, "xingchi"),
+            ),
+          ),
+      ]);
+      const merged = mergeXingchiAccounts(
+        snapshot?.accounts ?? [],
+        stored.map((row) => ({
+          id: row.id,
+          email: row.email,
+          label: row.label,
+          status: row.status,
+          hasCredential: row.credentialCiphertext !== null,
+        })),
+      );
+      return { ...merged, updatedAt: snapshot?.updatedAt ?? null };
     })
+    .get(
+      "/quota/xingchi-account-stats",
+      { query: t.Object({ email: t.String() }) },
+      async ({ request, query, set }) => {
+        requireTenantScope(accessResolver(request), "dashboard:read");
+        const email = query.email.trim();
+        if (email.length === 0) {
+          set.status = 400;
+          return { error: "email is required", code: "invalid_request" };
+        }
+        // One account, one rotation: the stats dialog reads a single address,
+        // so the other stored refresh tokens are left untouched.
+        const outcome = await refreshXingchiAccount(email);
+        if (outcome === null) {
+          set.status = 404;
+          return { error: `xingchi account ${email} not found`, code: "not_found" };
+        }
+        if (outcome.access === null) {
+          set.status = 401;
+          return {
+            error: outcome.error ?? "xingchi session expired — re-import the account",
+            code: "needs_login",
+          };
+        }
+        const result = await readXingchiAccountStats(outcome.email, outcome.access);
+        if (!result.ok) {
+          set.status = result.code === "needs_login" ? 401 : 502;
+          return { error: result.error, code: result.code };
+        }
+        return result.stats;
+      },
+    )
     .get("/quota/xingchi-checkin", async ({ request }) => {
       requireTenantScope(accessResolver(request), "dashboard:read");
       const snapshot = await readXingchiBalanceSnapshot();

@@ -19,6 +19,11 @@ export interface XingchiBalanceSnapshotCheckin {
 
 export interface XingchiBalanceSnapshotAccount {
   readonly email: string;
+  /** Written by the host balance script; absent in older snapshots. */
+  readonly balance?: number | null;
+  readonly frozen?: number | null;
+  readonly totalRecharged?: number | null;
+  readonly status?: string | null;
   readonly checkin: XingchiBalanceSnapshotCheckin | null;
   readonly error: string | null;
 }
