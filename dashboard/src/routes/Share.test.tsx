@@ -1,30 +1,43 @@
-import { describe, expect, mock, test } from "bun:test";
-import { createElement } from "react";
+import { describe, expect, test } from "bun:test";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { OwnerSharedKeyActivityDetail, SharedKeySummary } from "../lib/contracts";
+import { queryKeys } from "../lib/query-keys";
 
 const summary: SharedKeySummary = {
   id: "child-secret-id-not-displayed", label: "Recipient", keyPrefix: "rk_child", issuedClientIp: "203.0.113.*",
   createdAt: "2026-09-24T12:00:00.000Z", revokedAt: null, allTime: { requests: 9, errors: 1, inputTokens: 100, outputTokens: 200, totalTokens: 300 },
   today: { requests: 4, errors: 0, inputTokens: 45, outputTokens: 80, totalTokens: 125 }, lastUsedAt: "2026-09-25T12:30:00.000Z",
 };
+const parentKey = {
+  id: "parent-id", label: "Team", keyMode: "share", scopes: [], createdAt: "2026-09-01T00:00:00.000Z",
+  secretRecoverable: false, tokensConsumed: 0,
+};
 let activity: OwnerSharedKeyActivityDetail = {
   models: [{ providerId: "openai", modelId: "gpt-5", retainedRequests: 8, retainedErrors: 1, retainedTokens: 270, todayRequests: 4, todayErrors: 0, todayTokens: 125 }],
   requests: [{ requestId: "event-1", startedAt: "2026-09-25T12:30:00.000Z", providerId: "openai", modelId: "gpt-5", status: "success", httpStatus: 200, clientIp: "203.0.113.*", inputTokens: 10, outputTokens: 15, totalTokens: 25, prompt: "Explain the offset drift.", promptTruncated: false }],
   promptCaptureEnabled: true,
 };
-mock.module("../lib/hooks/api-keys", () => ({
-  useApiKeys: () => ({ data: [{ id: "parent-id", label: "Team", keyMode: "share", createdAt: "2026-09-01", revokedAt: undefined }], isPending: false, isError: false, refetch: () => Promise.resolve() }),
-  useShareApiKey: () => ({ isPending: false, mutate: () => undefined }),
-  useRevokeSharedKey: () => ({ isPending: false, mutate: () => undefined }),
-  useSharedKeys: () => ({ data: [summary], isPending: false, isError: false, refetch: () => Promise.resolve() }),
-  useSharedKeyActivity: () => ({ data: activity, isPending: false, isError: false, refetch: () => Promise.resolve() }),
-}));
+// The real hooks, seeded through the query cache. `mock.module` is process-wide
+// in this runner, so mocking the api-keys hooks here made every later file
+// (ApiKeysPanel) read the stubs and lose its own data.
+function render(element: ReactElement): string {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+  });
+  client.setQueryData(queryKeys.apiKeys.all, [parentKey]);
+  client.setQueryData(queryKeys.apiKeys.sharedKeys(parentKey.id), [summary]);
+  client.setQueryData(queryKeys.apiKeys.sharedKeyActivity(parentKey.id, summary.id), activity);
+  return renderToStaticMarkup(
+    createElement(QueryClientProvider, { client }, element),
+  );
+}
 const { default: ShareRoute, ChildDetail } = await import("./Share");
 
 describe("owner share dashboard", () => {
   test("lists masked recipient IP, prefix, and today/all-time usage without a raw child id", () => {
-    const markup = renderToStaticMarkup(createElement(ShareRoute));
+    const markup = render(createElement(ShareRoute));
     expect(markup).toContain("203.0.113.*");
     expect(markup).toContain("rk_child…");
     expect(markup).toContain("Today requests");
@@ -38,7 +51,7 @@ describe("owner share dashboard", () => {
   });
 
   test("expanded activity shows the captured prompt on its own request row", () => {
-    const markup = renderToStaticMarkup(createElement(ChildDetail, { parentId: "parent-id", childId: summary.id }));
+    const markup = render(createElement(ChildDetail, { parentId: parentKey.id, childId: summary.id }));
     expect(markup).toContain("Top models");
     expect(markup).toContain("gpt-5");
     expect(markup).toContain("Today");
@@ -63,7 +76,7 @@ describe("owner share dashboard", () => {
       promptCaptureEnabled: false,
     };
     try {
-      const markup = renderToStaticMarkup(createElement(ChildDetail, { parentId: "parent-id", childId: summary.id }));
+      const markup = render(createElement(ChildDetail, { parentId: parentKey.id, childId: summary.id }));
       expect(markup).toContain("payload capture is off");
       expect(markup).not.toContain("Explain the offset drift.");
       expect(markup).not.toContain('class="share-event-prompt-text"');
@@ -80,7 +93,7 @@ describe("owner share dashboard", () => {
       promptCaptureEnabled: true,
     };
     try {
-      const markup = renderToStaticMarkup(createElement(ChildDetail, { parentId: "parent-id", childId: summary.id }));
+      const markup = render(createElement(ChildDetail, { parentId: parentKey.id, childId: summary.id }));
       // Distinct from the capture-off copy: promising prompts exist while
       // saying none were recorded is the defect being fixed.
       expect(markup).toContain("no prompt captured for these requests");
