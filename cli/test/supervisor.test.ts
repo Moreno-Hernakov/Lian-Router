@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { GatewaySupervisor, type ServerStatus } from "../src/supervisor";
 import { resolveLogFile, resolvePidFile } from "../src/paths";
 
@@ -454,6 +455,71 @@ describe("GatewaySupervisor", () => {
 
       expect(described).toContain("No gateway log was written");
       expect(described).toContain(resolveLogFile(root));
+    },
+    20_000,
+  );
+
+  test(
+    "detach releases the child's pipes so the launcher can exit",
+    async () => {
+      // The `lianrouter update` hang: after the restart step the supervisor
+      // detaches and the command returns, but the pumps are still awaiting data
+      // on the child's stdout/stderr. `unref()` alone drops the process handle,
+      // not those pipe handles, so the event loop stays alive and the prompt
+      // never comes back. Proving it needs a separate process — the parent
+      // cannot observe its own loop draining — so a driver spawns, detaches,
+      // returns, and this test asserts it exited on its own.
+      const root = await makeRoot();
+      const supervisorUrl = pathToFileURL(join(import.meta.dir, "..", "src", "supervisor.ts")).href;
+      const pidFile = join(root, "child.pid");
+      const driver = join(root, "detach-driver.ts");
+      await writeFile(
+        driver,
+        [
+          `import { GatewaySupervisor } from ${JSON.stringify(supervisorUrl)};`,
+          "const s = new GatewaySupervisor({",
+          "  port: 41_808,",
+          `  installRoot: ${JSON.stringify(root)},`,
+          `  logFile: ${JSON.stringify(resolveLogFile(root))},`,
+          `  cwd: ${JSON.stringify(root)},`,
+          '  command: [process.execPath, "-e", "setInterval(() => {}, 1000)"],',
+          "});",
+          "await s.start();",
+          `await Bun.write(${JSON.stringify(pidFile)}, String(s.status.pid));`,
+          "s.detach();",
+          "await s.dispose();",
+          'console.log("driver done");',
+        ].join("\n"),
+      );
+
+      const child = Bun.spawn([RUNTIME, driver], { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+      // Real clock, deliberately: the assertion is that a separate process
+      // drains its own event loop, which fake timers cannot observe. This is a
+      // watchdog for the old hang, not a duration the test depends on.
+      const timer = setTimeout(() => child.kill("SIGKILL"), 10_000);
+      const code = await child.exited;
+      clearTimeout(timer);
+
+      // The driver detached its gateway, so it outlives the driver on purpose.
+      const gatewayPid = Number.parseInt((await readFileOrUndefined(pidFile)) ?? "", 10);
+      if (Number.isInteger(gatewayPid) && gatewayPid > 0) {
+        if (process.platform === "win32") {
+          await Bun.spawn(["taskkill", "/PID", String(gatewayPid), "/T", "/F"], {
+            stdin: "ignore",
+            stdout: "ignore",
+            stderr: "ignore",
+            windowsHide: true,
+          }).exited;
+        } else {
+          try {
+            process.kill(gatewayPid, "SIGKILL");
+          } catch {
+            // Already gone.
+          }
+        }
+      }
+
+      expect(code).toBe(0);
     },
     20_000,
   );

@@ -166,6 +166,15 @@ export class GatewaySupervisor {
   private pendingStart: Promise<ServerStatus> | undefined;
   private logStream: WriteStream | undefined;
   private exitHookInstalled = false;
+  /**
+   * Readers currently draining the child's pipes.
+   *
+   * A pending `reader.read()` holds the pipe open, and an open pipe keeps Bun's
+   * event loop alive even after the subprocess itself is unref'd. `detach()`
+   * must cancel these or a CLI that hands the gateway to the OS never returns
+   * to the prompt.
+   */
+  private readonly pumpReaders = new Set<ReadableStreamDefaultReader<Uint8Array>>();
 
   constructor(options: SupervisorOptions) {
     this.options = options;
@@ -397,6 +406,15 @@ export class GatewaySupervisor {
    */
   detach(): void {
     this.detached = true;
+    // Cancel before letting go of the child: `unref()` releases the process
+    // handle but not the pipes the pumps are reading, and a pending read on
+    // either one keeps the event loop alive forever. Without this, `lianrouter
+    // update` prints its last progress line and then never returns to the
+    // shell.
+    for (const reader of this.pumpReaders) {
+      void reader.cancel().catch(() => undefined);
+    }
+    this.pumpReaders.clear();
     this.child?.unref();
     this.child = undefined;
     this.closeLogStream();
@@ -484,6 +502,7 @@ export class GatewaySupervisor {
     const decoder = new TextDecoder();
     const splitter = new LineSplitter();
     const reader = stream.getReader();
+    this.pumpReaders.add(reader);
     try {
       for (;;) {
         const { done, value } = await reader.read();
@@ -504,6 +523,7 @@ export class GatewaySupervisor {
       // The pipe closes abruptly when the child is killed; the exit handler
       // owns the state transition, so a read error is not news.
     } finally {
+      this.pumpReaders.delete(reader);
       reader.releaseLock();
     }
   }
@@ -524,6 +544,13 @@ export class GatewaySupervisor {
   }
 
   private appendLog(line: string): void {
+    // A detached supervisor no longer owns the child, and reopening the log
+    // stream here would put an open file handle back on an event loop the
+    // caller is trying to drain. Lines still in flight from a cancelled pipe
+    // are dropped on purpose.
+    if (this.detached) {
+      return;
+    }
     try {
       if (this.logStream === undefined) {
         this.logStream = createWriteStream(this.options.logFile, { flags: "a" });
