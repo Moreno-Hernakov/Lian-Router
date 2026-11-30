@@ -48,6 +48,17 @@ import {
   listZcodeClaims,
 } from "../../providers/integrations/zcode/zcode-claim";
 import {
+  claimCheckin as claimXingchiCheckin,
+  refreshAllAccounts as refreshXingchiAccounts,
+  type XingchiClaimResult,
+} from "../../providers/integrations/xingchi/xingchi-session";
+import { readXingchiBalanceSnapshot } from "../../providers/integrations/xingchi/xingchi-balance-snapshot";
+import {
+  describeXingchiAutoClaim,
+  runXingchiAutoClaim,
+  setXingchiAutoClaim,
+} from "../../workers/xingchi-auto-claim";
+import {
   supportsAccountReset,
   consumeAccountResetCredit,
   listAccountResetCredits,
@@ -327,6 +338,75 @@ export function registerAccountQuotaTenantRoutes(
       // cadence without a manual reload.
       return { providers: providersSummary, accounts, refreshing };
     })
+    .get("/quota/xingchi-balance", async ({ request }) => {
+      requireTenantScope(accessResolver(request), "dashboard:read");
+      const snapshot = await readXingchiBalanceSnapshot();
+      if (snapshot === null) {
+        return { available: false, accounts: [], totalBalance: 0, healthy: 0, total: 0 };
+      }
+      return { available: true, ...snapshot };
+    })
+    .get("/quota/xingchi-checkin", async ({ request }) => {
+      requireTenantScope(accessResolver(request), "dashboard:read");
+      const snapshot = await readXingchiBalanceSnapshot();
+      return {
+        available: snapshot !== null,
+        accounts: (snapshot?.accounts ?? []).map((account) => ({
+          email: account.email,
+          checkin: account.checkin,
+          error: account.error,
+        })),
+      };
+    })
+    .post(
+      "/quota/xingchi-checkin",
+      {
+        body: t.Optional(t.Object({ email: t.Optional(t.String()) })),
+      },
+      async ({ request, body, set }) => {
+        requireTenantScope(accessResolver(request), "dashboard:write");
+        const requestedEmail = body?.email ?? null;
+        const outcomes = await refreshXingchiAccounts();
+        const matching =
+          requestedEmail === null
+            ? outcomes
+            : outcomes.filter((outcome) => outcome.email === requestedEmail);
+        if (requestedEmail !== null && matching.length === 0) {
+          set.status = 404;
+          return { error: `xingchi account ${requestedEmail} not found`, code: "not_found" };
+        }
+        const results: XingchiClaimResult[] = [];
+        for (const outcome of matching) {
+          if (outcome.access === null) continue;
+          results.push(await claimXingchiCheckin(outcome.email, outcome.access));
+        }
+        return {
+          ok: results.every(
+            (result) => result.state === "claimed" || result.state === "already",
+          ),
+          results,
+        };
+      },
+    )
+    .get("/quota/xingchi-auto-claim", async ({ request }) => {
+      requireTenantScope(accessResolver(request), "dashboard:read");
+      return describeXingchiAutoClaim(db);
+    })
+    .post(
+      "/quota/xingchi-auto-claim",
+      {
+        body: t.Object({ enabled: t.Boolean() }),
+      },
+      async ({ request, body }) => {
+        const access = requireTenantScope(accessResolver(request), "dashboard:write");
+        await setXingchiAutoClaim(db, access.tenantId, body.enabled);
+        // Turning it on is an instruction to claim now, not tomorrow: the
+        // operator should see the pass it enables. Fire-and-forget keeps the
+        // toggle response instant while the claims run in the background.
+        if (body.enabled) void runXingchiAutoClaim(db);
+        return { enabled: body.enabled };
+      },
+    )
     .get("/accounts/:id/quota", async ({ request, params, set }) => {
       const access = requireTenantScope(accessResolver(request), "dashboard:read");
       const accountId = params.id;
