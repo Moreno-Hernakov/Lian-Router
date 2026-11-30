@@ -1077,6 +1077,15 @@ const FREE_AVAILABLE_IDS = new Set([
   "cloudflare",
 ]);
 
+/**
+ * DB-registered custom providers the operator wants surfaced with the free-tier
+ * built-ins instead of the separate "Custom Providers" grid. Deliberately kept
+ * out of {@link FREE_AVAILABLE_IDS}: that set is asserted against the bundled
+ * provider registry by `provider-lists-parity.test.ts`, and these ids are not
+ * bundled. The section pool merges them in separately below.
+ */
+const PROMOTED_CUSTOM_IDS = new Set(["xingchi"]);
+
 const ProviderCard = memo(function ProviderCard({
   provider,
 }: {
@@ -1210,10 +1219,13 @@ const SECTIONS = [
   {
     title: "Free Available API Key Providers",
     subtitle: "Free tier friendly — no credit card",
-    filter: (p: ProviderResponse) =>
-      FREE_AVAILABLE_IDS.has(p.providerId.toLowerCase()) &&
-      !FREE_LIMITED_IDS.has(p.providerId.toLowerCase()) &&
-      p.oauthFlows === undefined,
+    filter: (p: ProviderResponse) => {
+      const providerId = p.providerId.toLowerCase();
+      // Bundled ids must be listed in FREE_AVAILABLE_IDS, but a promoted custom
+      // provider is not in the bundled registry — its promotion is the listing.
+      const listed = FREE_AVAILABLE_IDS.has(providerId) || PROMOTED_CUSTOM_IDS.has(providerId);
+      return listed && !FREE_LIMITED_IDS.has(providerId) && p.oauthFlows === undefined;
+    },
   },
   {
     title: "API Key Providers",
@@ -1231,17 +1243,25 @@ export default function Providers(): ReactNode {
 
   const allProviders = useMemo(() => q.data ?? [], [q.data]);
   const customProviders = useMemo(
-    () => [...allProviders.filter((p) => !p.isBuiltIn)].sort(compareConfiguredProviders),
+    () =>
+      [...allProviders.filter((p) => !p.isBuiltIn && !PROMOTED_CUSTOM_IDS.has(p.providerId.toLowerCase()))].sort(
+        compareConfiguredProviders,
+      ),
     [allProviders],
   );
   const builtInProviders = useMemo(() => allProviders.filter((p) => p.isBuiltIn), [allProviders]);
+  const promotedCustom = useMemo(
+    () => allProviders.filter((p) => !p.isBuiltIn && PROMOTED_CUSTOM_IDS.has(p.providerId.toLowerCase())),
+    [allProviders],
+  );
 
   const sections = useMemo(() => {
+    const pool = [...builtInProviders, ...promotedCustom];
     return SECTIONS.map((section) => ({
       ...section,
-      providers: builtInProviders.filter(section.filter).sort(compareConfiguredProviders),
+      providers: pool.filter(section.filter).sort(compareConfiguredProviders),
     })).filter((section) => section.providers.length > 0);
-  }, [builtInProviders]);
+  }, [builtInProviders, promotedCustom]);
 
   if (q.isPending && !q.data) return <LoadingState label="Loading providers..." />;
   if (q.isError)

@@ -101,6 +101,7 @@ const BUILT_IN_PROVIDER_DISPLAY_NAMES: Record<string, string> = {
   "mimo-free": "MiMo Code Free",
   mmf: "MMF",
   "vertex-partner": "Vertex Partner",
+  xingchi: "Xingchi",
   zed: "Zed",
 };
 
