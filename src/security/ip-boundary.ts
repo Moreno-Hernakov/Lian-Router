@@ -137,3 +137,90 @@ export function canonicalClientIpKey(address: string): string | undefined {
   }
   return undefined;
 }
+
+function formatIpv4(value: number): string {
+  const unsigned = value >>> 0;
+  return `${(unsigned >>> 24) & 0xff}.${(unsigned >>> 16) & 0xff}.${(unsigned >>> 8) & 0xff}.${unsigned & 0xff}`;
+}
+
+function formatIpv6(value: bigint): string {
+  const groups: string[] = [];
+  for (let shift = 112n; shift >= 0n; shift -= 16n) {
+    groups.push(((value >> shift) & 0xffffn).toString(16));
+  }
+  return groups.join(":");
+}
+
+/**
+ * Normalizes an operator-entered block target — an exact address or a CIDR
+ * range — into the display text and the stable key stored in
+ * `share_ip_blocks.blocked_client_ip_key`.
+ *
+ * Exact keys reuse {@link canonicalClientIpKey} so a block matches the value
+ * the gateway already writes into `api_keys.issued_client_ip_key`. Range keys
+ * carry the masked network value plus the prefix (`v4cidr:`/`v6cidr:`); the
+ * network is masked here, so `10.1.2.3/8` is stored as `10.0.0.0/8`.
+ */
+export function canonicalBlockTarget(
+  target: string,
+): { readonly ip: string; readonly ipKey: string } | undefined {
+  const trimmed = target.trim();
+  if (trimmed.length === 0) return undefined;
+  const exact = canonicalClientIpKey(trimmed);
+  if (exact !== undefined) return { ip: trimmed, ipKey: exact };
+  const slash = trimmed.lastIndexOf("/");
+  if (slash <= 0) return undefined;
+  const address = unwrapMappedIpv4(trimmed.slice(0, slash));
+  const prefixText = trimmed.slice(slash + 1);
+  if (!/^\d{1,3}$/.test(prefixText)) return undefined;
+  const prefix = Number(prefixText);
+  const family = isIP(address);
+  if (family === 4) {
+    if (prefix < 0 || prefix > 32) return undefined;
+    const value = ipv4ToNumber(address);
+    if (value === undefined) return undefined;
+    const mask = prefix === 0 ? 0 : (0xffffffff << (32 - prefix)) >>> 0;
+    const network = value & mask;
+    return { ip: `${formatIpv4(network)}/${prefix}`, ipKey: `v4cidr:${network >>> 0}/${prefix}` };
+  }
+  if (family === 6) {
+    if (prefix < 0 || prefix > 128) return undefined;
+    const value = ipv6ToBigInt(address);
+    if (value === undefined) return undefined;
+    const shift = BigInt(128 - prefix);
+    const network = shift === 128n ? 0n : (value >> shift) << shift;
+    return {
+      ip: `${formatIpv6(network)}/${prefix}`,
+      ipKey: `v6cidr:${network.toString(16).padStart(32, "0")}/${prefix}`,
+    };
+  }
+  return undefined;
+}
+
+/**
+ * Whether a stored block key refuses `clientKey` (an exact `canonicalClientIpKey`
+ * value). Exact keys match by equality; range keys match by prefix.
+ */
+export function blockKeyMatchesClient(blockKey: string, clientKey: string): boolean {
+  if (blockKey === clientKey) return true;
+  const cidrMatch = /^(v4cidr|v6cidr):([^/]+)\/(\d{1,3})$/.exec(blockKey);
+  if (cidrMatch === null) return false;
+  const family = cidrMatch[1];
+  const networkText = cidrMatch[2] ?? "";
+  const prefix = Number(cidrMatch[3]);
+  if (family === "v4cidr") {
+    if (!clientKey.startsWith("v4:")) return false;
+    const client = Number(clientKey.slice(3));
+    const network = Number(networkText);
+    if (!Number.isInteger(client) || !Number.isInteger(network)) return false;
+    if (prefix > 32) return false;
+    const mask = prefix === 0 ? 0 : (0xffffffff << (32 - prefix)) >>> 0;
+    return (client & mask) === (network & mask);
+  }
+  if (!clientKey.startsWith("v6:")) return false;
+  if (prefix > 128) return false;
+  const client = BigInt(`0x${clientKey.slice(3)}`);
+  const network = BigInt(`0x${networkText}`);
+  const shift = BigInt(128 - prefix);
+  return shift === 128n ? true : client >> shift === network >> shift;
+}

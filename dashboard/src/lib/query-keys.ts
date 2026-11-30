@@ -45,6 +45,9 @@ export const queryKeys = {
   modelBans: {
     all: ["console", "model-bans"] as const,
   },
+  shareBlocks: {
+    all: ["console", "share-blocks"] as const,
+  },
   generation: {
     catalog: ["console", "generation", "catalog"] as const,
     imageTask: (providerId: string, taskId: string) =>

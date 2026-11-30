@@ -3856,3 +3856,23 @@ main > .state-viewport {
   letter-spacing: .06em;
   text-transform: none;
 }
+
+/* Blocked-users console page: addresses refused shared access. */
+.blocked-shell { display: grid; gap: 14px; }
+.blocked-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.blocked-table th {
+  text-align: left;
+  padding: 8px 10px;
+  color: var(--text-tertiary);
+  font-size: 10.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: .04em;
+  border-bottom: 1px solid var(--inner-border);
+}
+.blocked-table td { padding: 10px; border-bottom: 1px solid var(--inner-border); vertical-align: middle; }
+.blocked-table tr:last-child td { border-bottom: none; }
+.blocked-ip { font-family: var(--font-mono); font-size: 12px; color: var(--text-primary); }
+.blocked-meta { color: var(--text-tertiary); font-size: 11px; }
+.blocked-empty { padding: 28px 12px; text-align: center; color: var(--text-tertiary); font-size: 12.5px; }
+.blocked-form { display: grid; gap: 12px; }

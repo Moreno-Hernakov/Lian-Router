@@ -20,6 +20,7 @@ import {
   Server,
   Settings as SettingsIcon,
   ShieldAlert,
+  ShieldBan,
   Sparkles,
   Sun,
   Syringe,
@@ -77,6 +78,7 @@ export const navigationGroups: readonly NavGroupDef[] = [
       { label: "Model Lab", path: "/model-lab", icon: FlaskConical },
       { label: "Generation", path: "/generation", icon: ImageIcon },
       { label: "Share", path: "/share", icon: Link2 },
+      { label: "Blocked Users", path: "/blocked-users", icon: ShieldBan },
     ],
   },
   {
@@ -142,6 +144,7 @@ const titlesMap: Record<string, { title: string; sub: string }> = {
   },
   "/console-log": { title: "Console Log", sub: "Live server logs and audit trail" },
   "/share": { title: "Shared Access", sub: "Enrollment links and recipient activity" },
+  "/blocked-users": { title: "Blocked Users", sub: "Addresses refused shared access" },
   "/settings": {
     title: "Settings",
     sub: "Account security, runtime preferences, and state recovery",

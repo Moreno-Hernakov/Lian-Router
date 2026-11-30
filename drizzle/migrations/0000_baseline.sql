@@ -479,6 +479,23 @@ CREATE INDEX "idx_share_links_api_key" ON "share_links" USING btree ("api_key_id
 --> statement-breakpoint
 CREATE INDEX "idx_share_links_active" ON "share_links" USING btree ("active", "kind", "expires_at");
 --> statement-breakpoint
+CREATE TABLE "share_ip_blocks" (
+  "id" uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  "tenant_id" uuid NOT NULL REFERENCES "tenants"("id") ON DELETE CASCADE,
+  "blocked_client_ip" text NOT NULL,
+  "blocked_client_ip_key" text NOT NULL,
+  "revoked_child_key_id" uuid REFERENCES "api_keys"("id") ON DELETE SET NULL,
+  "reason" text,
+  "created_at" timestamptz NOT NULL DEFAULT now(),
+  "released_at" timestamptz,
+  "release_at" timestamptz,
+  CONSTRAINT "share_ip_blocks_ip_key_check" CHECK ("blocked_client_ip_key" ~ '^(v4:[0-9]{1,10}|v6:[0-9a-f]{32}|v4cidr:[0-9]{1,10}/[0-9]{1,2}|v6cidr:[0-9a-f]{32}/[0-9]{1,3})$')
+);
+--> statement-breakpoint
+CREATE UNIQUE INDEX "share_ip_blocks_active_uidx" ON "share_ip_blocks" USING btree ("tenant_id", "blocked_client_ip_key") WHERE "released_at" IS NULL;
+--> statement-breakpoint
+CREATE INDEX "share_ip_blocks_tenant_created_idx" ON "share_ip_blocks" USING btree ("tenant_id", "created_at" DESC);
+--> statement-breakpoint
 --> statement-breakpoint
 CREATE TABLE "prompt_injections" (
   "id" uuid PRIMARY KEY DEFAULT gen_random_uuid(),

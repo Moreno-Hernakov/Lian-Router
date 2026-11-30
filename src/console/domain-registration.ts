@@ -40,6 +40,7 @@ import { createAuditRoutes } from "./domains/audit/contracts";
 import { DrizzleAuditReadStore } from "./domains/audit/store";
 import { createModelAbuseRoutes } from "./domains/model-abuse/routes";
 import { createSecurityRoutes } from "./domains/security/routes";
+import { createShareBlockRoutes } from "./domains/share-blocks/routes";
 import { createStudioRoutes } from "./domains/studio/routes";
 import { DrizzleStudioSessionStore } from "./domains/studio/store";
 import { createPerformanceRoutes } from "./domains/performance/routes";
@@ -53,6 +54,7 @@ import { syncByokProvider } from "../providers/operations/provider-catalog-servi
 import { recoverAccount } from "../providers/operations/account-health-service";
 import { DrizzleApiKeyStore } from "../persistence/api-key-store";
 import { DrizzleShareLinkStore } from "../persistence/share-store";
+import { DrizzleShareIpBlockStore } from "../persistence/share-block-store";
 import { createShareUsagePort } from "./share/share-usage";
 import { resolveSsrfPolicy } from "../config";
 import { flagPoolCooldown } from "../network/pool-health";
@@ -150,6 +152,7 @@ export function registerConsoleDomains(
   const modelRoutingStore = new DrizzleModelRoutingStore(ctx.db);
   const apiKeyStore = new DrizzleApiKeyStore(ctx.db);
   const shareStore = new DrizzleShareLinkStore(ctx.db);
+  const shareBlockStore = new DrizzleShareIpBlockStore(ctx.db);
   const shareActivity = createShareUsagePort(ctx.db);
 
 
@@ -296,6 +299,7 @@ export function registerConsoleDomains(
   );
   console.use(createModelRoutingRoutes({ store: modelRoutingStore, accessResolver: ctx.accessResolver, auditSink: ctx.auditRecorder, snapshotInvalidator: ctx.routeSnapshotService }));
   console.use(createApiKeyRoutes({ store: apiKeyStore, accessResolver: ctx.accessResolver, auditSink: ctx.auditRecorder, shareStore, shareActivity, admissionService: ctx.admissionService, poolLookup: networkPoolStore }));
+  console.use(createShareBlockRoutes({ store: shareBlockStore, accessResolver: ctx.accessResolver, auditSink: ctx.auditRecorder }));
   console.use(createCliToolsRoutes({ service: ctx.cliToolService, accessResolver: ctx.accessResolver, auditSink: ctx.auditRecorder, snapshotInvalidator: ctx.routeSnapshotService }));
   console.use(createAccountQuotaRoutes({
     db: ctx.db,

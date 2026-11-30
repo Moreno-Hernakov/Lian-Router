@@ -59,6 +59,7 @@ const Customization = lazyWithRetry(() => import("./routes/Customization"), "cus
 const Studio = lazyWithRetry(() => import("./routes/Studio"), "studio");
 const Generation = lazyWithRetry(() => import("./routes/Generation"), "generation");
 const Share = lazyWithRetry(() => import("./routes/Share"), "share");
+const BlockedUsers = lazyWithRetry(() => import("./routes/BlockedUsers"), "blocked-users");
 const Automation = lazyWithRetry(() => import("./routes/Automation"), "automation");
 const Appeal = lazyWithRetry(() => import("./routes/Appeal"), "appeal");
 
@@ -205,6 +206,7 @@ function ProtectedRoutes(): ReactNode {
           <Route path="/automation" element={<Automation />} />
           <Route path="/automation/appeal" element={<Appeal />} />
           <Route path="/share" element={<Share />} />
+          <Route path="/blocked-users" element={<BlockedUsers />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </ErrorBoundary>
