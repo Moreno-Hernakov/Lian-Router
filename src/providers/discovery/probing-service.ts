@@ -1025,6 +1025,16 @@ export class ProviderProbingService {
             `Model discovery failed for ${providerId}: endpoint returned no usable models`,
           );
         }
+        if (discovered.length === 0) {
+          if (this.providerRegistry.modelDiscoveryMode(providerId) === "replace") {
+            throw new GatewayError(
+              "transport_unavailable",
+              502,
+              `Model discovery failed for ${providerId}: endpoint returned no usable models`,
+            );
+          }
+          return { synced: 0 };
+        }
         const ctx = wireContextFrom(providerRow);
         return this.persistDiscoveredModels(
           providerId,
@@ -1032,6 +1042,8 @@ export class ProviderProbingService {
           (modelId) => resolveDiscoveredWire(modelId, ctx, undefined, this.defaultEndpoints),
           ctx.endpointPathsByWireFamily,
           effectiveBaseUrl,
+          undefined,
+          this.providerRegistry.modelDiscoveryMode(providerId) === "replace",
         );
       }
 
@@ -1099,6 +1111,7 @@ export class ProviderProbingService {
     endpointOverrides?: Partial<Record<WireFamily, string>>,
     baseUrl?: string,
     supportedWireFamilies?: readonly WireFamily[],
+    replaceMode = false,
   ): Promise<{ synced: number }> {
     // Static definitions are the injected bundled catalog; the probing service
     // and the console store are both handed the same startup-built map.
@@ -1111,7 +1124,12 @@ export class ProviderProbingService {
     // Fetch only adds genuinely new models: an id the builtin catalog
     // already owns stays exactly one (builtin) row instead of gaining a
     // discovered shadow that confuses pickers and deletes.
-    const builtinIds = new Set(staticDefinitions.map((definition) => definition.modelId));
+    const builtinIds = replaceMode ? new Set<string>() : new Set(staticDefinitions.map((definition) => definition.modelId));
+    const manualIds = replaceMode
+      ? new Set((await this.db.select({ modelId: models.modelId }).from(models).where(
+          and(eq(models.providerId, providerId), eq(models.source, "manual")),
+        )).map((row) => row.modelId))
+      : new Set<string>();
     // `(modelId, endpointPath)` is the row identity, so a corrected wire family
     // lands on a *new* row and would leave the old one behind as a dead route.
     // Collect this run's pairs and drop the provider's superseded discovered
@@ -1127,6 +1145,7 @@ export class ProviderProbingService {
     for (const item of discoveredModels) {
       const modelId = typeof item === "string" ? item : item.modelId;
       if (builtinIds.has(modelId)) continue;
+      if (manualIds.has(modelId)) continue;
       const resolved = resolve(modelId);
       const discDef = typeof item === "string" ? undefined : item;
       const { wireFamily, endpointPath } = applyDiscoveredWire({
@@ -1144,7 +1163,7 @@ export class ProviderProbingService {
       const pairKey = `${modelId}\u0000${endpointPath}`;
       if (seenPairs.has(pairKey)) continue;
       seenPairs.add(pairKey);
-      const knownDefinition = staticDefinitions.find((definition) => definition.modelId === modelId);
+      const knownDefinition = replaceMode ? undefined : staticDefinitions.find((definition) => definition.modelId === modelId);
       const sourceUpdatedAt = new Date();
       const metadata = {
         contextLimit: knownDefinition?.contextLimit ?? discDef?.contextLimit ?? null,
@@ -1169,50 +1188,56 @@ export class ProviderProbingService {
     // One statement per chunk (500, the account-health batch step) instead of
     // one round-trip per row. `excluded.*` reads the proposed row, so the update
     // set is the same columns the per-row upsert wrote.
-    for (let offset = 0; offset < rows.length; offset += 500) {
-      await this.db
-        .insert(models)
-        .values(rows.slice(offset, offset + 500))
-        .onConflictDoUpdate({
-          target: [models.providerId, models.modelId, models.endpointPath],
-          set: {
-            contextLimit: sql`excluded.context_limit`,
-            outputLimit: sql`excluded.output_limit`,
-            modalities: sql`excluded.modalities`,
-            reasoning: sql`excluded.reasoning`,
-            toolCall: sql`excluded.tool_call`,
-            webSearch: sql`excluded.web_search`,
-            cost: sql`excluded.cost`,
-            source: sql`'discovered'`,
-            sourceUpdatedAt: sql`excluded.source_updated_at`,
-          },
-        });
-    }
-    const synced = rows.length;
-    // Drop this provider's discovered rows for the synced ids that are no
-    // longer part of the resolved set — the stale `(model, endpoint)` pair left
-    // behind when a corrected wire family moved a model to a new path. Rows the
-    // operator added by hand (`manual`) and ids outside this run are untouched.
-    if (resolvedPairs.length > 0) {
-      const pairs = resolvedPairs.map(
-        (pair) => sql`(${pair.modelId}, ${pair.endpointPath})`,
-      );
-      const ids = resolvedPairs.map((pair) => pair.modelId);
-      await this.db
-        .delete(models)
-        .where(
-          and(
-            eq(models.providerId, providerId),
-            eq(models.source, "discovered"),
-            sql`${models.modelId} IN (${sql.join(
-              ids.map((id) => sql`${id}`),
+    const persist = async (db: typeof this.db): Promise<void> => {
+      for (let offset = 0; offset < rows.length; offset += 500) {
+        await db
+          .insert(models)
+          .values(rows.slice(offset, offset + 500))
+          .onConflictDoUpdate({
+            target: [models.providerId, models.modelId, models.endpointPath],
+            set: {
+              ...(replaceMode ? { wireFamily: sql`excluded.wire_family` } : {}),
+              contextLimit: sql`excluded.context_limit`,
+              outputLimit: sql`excluded.output_limit`,
+              modalities: sql`excluded.modalities`,
+              reasoning: sql`excluded.reasoning`,
+              toolCall: sql`excluded.tool_call`,
+              webSearch: sql`excluded.web_search`,
+              cost: sql`excluded.cost`,
+              source: sql`'discovered'`,
+              sourceUpdatedAt: sql`excluded.source_updated_at`,
+            },
+            ...(replaceMode ? { setWhere: ne(models.source, "manual") } : {}),
+          });
+      }
+      if (replaceMode) {
+        const autoSource = or(eq(models.source, "builtin"), eq(models.source, "discovered"));
+        const keepLivePairs = resolvedPairs.length === 0
+          ? undefined
+          : sql`(${models.modelId}, ${models.endpointPath}) NOT IN (${sql.join(
+              resolvedPairs.map((pair) => sql`(${pair.modelId}, ${pair.endpointPath})`),
               sql`, `,
-            )})`,
-            sql`(${models.modelId}, ${models.endpointPath}) NOT IN (${sql.join(pairs, sql`, `)})`,
-          ),
-        );
-    }
-    return { synced };
+            )})`;
+        await db.delete(models).where(and(
+          eq(models.providerId, providerId),
+          autoSource,
+          ...(keepLivePairs === undefined ? [] : [keepLivePairs]),
+        ));
+        return;
+      }
+      if (resolvedPairs.length === 0) return;
+      const pairs = resolvedPairs.map((pair) => sql`(${pair.modelId}, ${pair.endpointPath})`);
+      const ids = resolvedPairs.map((pair) => pair.modelId);
+      await db.delete(models).where(and(
+        eq(models.providerId, providerId),
+        eq(models.source, "discovered"),
+        sql`${models.modelId} IN (${sql.join(ids.map((id) => sql`${id}`), sql`, `)})`,
+        sql`(${models.modelId}, ${models.endpointPath}) NOT IN (${sql.join(pairs, sql`, `)})`,
+      ));
+    };
+    if (replaceMode) await this.db.transaction((tx) => persist(tx));
+    else await persist(this.db);
+    return { synced: rows.length };
   }
 
   private async usableAccountSecret(

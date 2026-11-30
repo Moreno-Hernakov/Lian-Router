@@ -1,6 +1,5 @@
 import { appendFileSync, existsSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
 
 import { CLI_VERSION } from "./version";
 import { ensureGatewayInstalled } from "./bootstrap";
@@ -35,6 +34,7 @@ import { checkLauncherVersion, updateCheckDisabled } from "../update/npm-source"
 import { hideConsoleWindow, isTrayRunning, startTray, stopTray } from "./tray-launcher";
 import type { TrayStartResult } from "./tray-launcher";
 import { isProcessAlive } from "../tray/connection";
+import { waitForTrayOwner } from "./tray-owner";
 
 /**
  * Wiring: argv → supervisor → control server → menu → action.
@@ -376,6 +376,10 @@ export async function run(argv: readonly string[]): Promise<number> {
     }
   }
 
+  if (options.command === "tray" && !options.headless) {
+    return await startBackgroundOwner(runtime, options);
+  }
+
   // `DATABASE_MODE=embedded` means this process owns the database too, not just
   // the gateway: the cluster it starts is a child of this launcher, so the
   // connection string only exists while the launcher does. Started before the
@@ -398,6 +402,7 @@ export async function run(argv: readonly string[]): Promise<number> {
           },
         })
       : undefined;
+  activeEmbeddedDatabase = embeddedDatabase;
   // `--background` unrefs the gateway child and returns, which is the shape a
   // launcher that supervises a pre-existing database can offer. It cannot offer
   // it here: the embedded cluster is a child of this process, so returning would
@@ -465,7 +470,7 @@ export async function run(argv: readonly string[]): Promise<number> {
         supervisor,
         runtime,
         options,
-        () => enterTrayMode(supervisor, options, runtime),
+        () => enterTrayMode(supervisor, options, runtime, embeddedDatabase),
         embeddedDatabase,
       );
     case "tui":
@@ -503,6 +508,7 @@ export async function run(argv: readonly string[]): Promise<number> {
  * session shuts down.
  */
 let activeControl: ControlServer | undefined;
+let activeEmbeddedDatabase: EmbeddedDatabase | undefined;
 
 /**
  * Runs a command with the signal policy wired.
@@ -545,34 +551,17 @@ async function withShutdownHandlers(
           await embeddedDatabase?.stop();
         },
       }),
-    (code) => process.exit(code),
+    (code) => { process.exitCode = code; },
     async () => {
-      const entry = resolveHeadlessEntry(runtime.installRoot);
-      if (entry === undefined) return false;
-      const pid = spawnHeadlessLauncher(
-        [process.execPath, entry, "--headless", "--no-open", "--port", String(options.port)],
-        runtime.installRoot,
-      );
-      if (pid === undefined) return false;
-      // The hand-off only counts when the successor is actually serving: a
-      // process that dies before binding its control port leaves the same
-      // orphaned tray a teardown would have, so poll the handshake pid.
-      const deadline = Date.now() + 30_000;
-      while (Date.now() < deadline) {
-        const handshake = await readHandshakePid(runtime.installRoot);
-        if (handshake !== undefined && handshake !== process.pid) {
-          // The successor owns the session now. Releasing before this process
-          // exits is what keeps the supervisor's exit hook from SIGKILLing the
-          // gateway — the hook fires even on a clean `process.exit`, and a
-          // killed gateway behind a live successor is the exact orphan this
-          // path exists to prevent.
-          supervisor.detach();
-          await supervisor.dispose();
-          return true;
-        }
-        await Bun.sleep(250);
-      }
-      return false;
+      if (resolveHeadlessEntry(runtime.installRoot) === undefined) return false;
+      const control = activeControl;
+      activeControl = undefined;
+      await control?.stop();
+      await supervisor.stop();
+      await embeddedDatabase?.stop();
+      activeEmbeddedDatabase = undefined;
+      await supervisor.dispose();
+      return (await startBackgroundOwner(runtime, options)) === 0;
     },
   );
   try {
@@ -929,39 +918,15 @@ async function dispatch(
       return 0;
     }
     case "tray": {
-      // The 9Router shape: the console process never becomes the stack's owner.
-      // Spawn the detached background owner FIRST (`node:child_process` does
-      // not create a kill-on-close job, so it survives this console closing),
-      // then tear this process's stack down immediately. The owner's boot waits
-      // for the port and the postmaster lock, so it binds exactly when the old
-      // cluster releases them — and the console's gateway keeps serving during
-      // the owner's boot, so the dashboard never sees a gap. After the exit no
-      // console window is load-bearing: closing any cmd kills a process that
-      // owns nothing, and the tray Exit menu is the only stop switch.
-      //
-      // A live host already answers this menu item. Spawning a second one is not
-      // harmless: the child's very first act is `claimTrayPidFile`, which sees a
-      // live pid it did not write and exits with a modal "A tray host is already
-      // running" dialog — a scary box for what was a no-op click. Reporting the
-      // existing tray instead keeps the operator's click honest.
-      if (await isTrayRunning(runtime.installRoot)) {
-        console.log("LianRouter is already running in the tray. Use the icon to open the console.");
-        return 0;
-      }
-      const handoff = spawnTrayOwner(runtime, options);
-      if (!handoff.ok) {
-        console.error(handoff.error);
-        return 1;
-      }
-      await shutdownSession(session, supervisor);
+      // An icon can outlive a dead owner. Release this terminal's stack before
+      // starting a background owner, even when that old icon is still alive.
+      activeControl = undefined;
+      await session.control.stop();
       await supervisor.stop();
-      await supervisor.dispose();
       await embeddedDatabase?.stop();
-      console.log(
-        `LianRouter is running in the tray (owner pid ${handoff.pid}). ` +
-          "You can close this window.",
-      );
-      return 0;
+      activeEmbeddedDatabase = undefined;
+      await supervisor.dispose();
+      return await startBackgroundOwner(runtime, options);
     }
     case "update": {
       await runUpdateWithProgress(supervisor, session, runtime);
@@ -1046,23 +1011,13 @@ type TrayOwnerHandoff =
  * signal handling: the background `cli.js tray` runs through
  * `node:child_process` (which does not create such a job).
  *
- * Returns immediately after the spawn — the caller tears its own stack down
- * concurrently, and the owner's boot waits for the port and the postmaster
- * lock (`startEmbeddedDatabase`), so the successor binds exactly when the old
- * cluster finishes releasing them. The console's gateway keeps serving during
- * the owner's boot, which is what keeps the dashboard answerable.
+ * Returns the spawned pid; the caller waits for the successor's control server,
+ * database-backed readiness, and live tray before returning to the terminal.
+ * Foreground handoff releases its own stack before starting this owner, so only
+ * one launcher controls the embedded cluster.
  */
 function spawnTrayOwner(runtime: Runtime, options: CliOptions): TrayOwnerHandoff {
-  // An install has `dist/cli.js` in the install root; a launcher started from
-  // the npm-global package has it in the same `dist/` directory as the tray
-  // bundle it spawns. Both name the same launcher, so try the install root
-  // first and fall back to this process's own module directory.
-  const entry =
-    resolveHeadlessEntry(runtime.installRoot) ??
-    (() => {
-      const besideBundle = join(dirname(fileURLToPath(import.meta.url)), "cli.js");
-      return existsSync(besideBundle) ? besideBundle : undefined;
-    })();
+  const entry = resolveHeadlessEntry(runtime.installRoot);
   if (entry === undefined) {
     return {
       ok: false,
@@ -1070,13 +1025,27 @@ function spawnTrayOwner(runtime: Runtime, options: CliOptions): TrayOwnerHandoff
     };
   }
   const pid = spawnHeadlessLauncher(
-    [process.execPath, entry, "tray", "--no-open", "--port", String(options.port)],
+    [process.execPath, entry, "tray", "--headless", "--no-open", "--port", String(options.port)],
     runtime.installRoot,
   );
   if (pid === undefined) {
     return { ok: false, error: "could not spawn the background launcher process" };
   }
   return { ok: true, pid };
+}
+
+async function startBackgroundOwner(runtime: Runtime, options: CliOptions): Promise<number> {
+  const started = spawnTrayOwner(runtime, options);
+  if (!started.ok) {
+    console.error(started.error);
+    return 1;
+  }
+  if (!(await waitForTrayOwner(runtime.installRoot, started.pid, options.port))) {
+    console.error(`The background launcher did not become ready. See ${join(runtime.installRoot, "logs", "successor.log")}.`);
+    return 1;
+  }
+  console.log(`LianRouter is running in the tray (owner pid ${started.pid}). You can close this window.`);
+  return 0;
 }
 
 /**
@@ -1223,31 +1192,30 @@ async function shutdownSession(session: Session, supervisor: GatewaySupervisor):
 async function shutdownAndExit(supervisor: GatewaySupervisor, control: ControlServer): Promise<void> {
   await control.stop();
   await supervisor.stop();
+  await activeEmbeddedDatabase?.stop();
+  activeEmbeddedDatabase = undefined;
   await supervisor.dispose();
-  process.exit(0);
+  process.exitCode = 0;
 }
 
 async function enterTrayMode(
   supervisor: GatewaySupervisor,
   options: CliOptions,
   runtime: Runtime,
+  embeddedDatabase?: EmbeddedDatabase,
 ): Promise<number> {
   await ensureStarted(supervisor);
   const session = await openSession(supervisor, runtime, options.host, true);
-  const started = await startTrayHost(supervisor, session, runtime);
-  if (!started.ok) {
-    console.error(started.error);
-    await shutdownSession(session, supervisor);
-    return 1;
+  if (!(await isTrayRunning(runtime.installRoot))) {
+    const started = await startTrayHost(supervisor, session, runtime);
+    if (!started.ok) {
+      console.error(started.error);
+      await supervisor.stop();
+      await embeddedDatabase?.stop();
+      await shutdownSession(session, supervisor);
+      return 1;
+    }
   }
-  // Hand the gateway to the tray before blocking. From this point the tray is
-  // the thing that owns the session, so the launcher must stop treating itself
-  // as the owner: `detach()` sets the flag the exit hook reads, and without it a
-  // launcher that ends for *any* reason — a closed console window, a lost
-  // terminal, a crash — kills the gateway on its way out and the operator sees
-  // "hiding it stopped everything". The control server keeps running so the tray
-  // still has its command channel; only the child's lifetime changes hands.
-  supervisor.detach();
   if (options.noOpen) {
     console.log(`Tray host started; control port ${session.control.port}`);
   }

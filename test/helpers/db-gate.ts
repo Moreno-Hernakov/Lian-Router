@@ -50,8 +50,9 @@ if (!url) {
   await applySqlMigrations(getPool());
   const db = getDb();
   await seedBundledProviders(db);
-  const catalog = await bundledModelCatalog(createDefaultProviderRegistry());
-  await seedBundledModels(db, catalog.modelsByProvider);
+  const registry = createDefaultProviderRegistry();
+  const catalog = await bundledModelCatalog(registry);
+  await seedBundledModels(db, catalog.modelsByProvider, registry);
 }
 
 /** The isolated test database URL, or `undefined` when DB suites are skipped. */

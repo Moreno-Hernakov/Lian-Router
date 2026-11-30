@@ -10,9 +10,10 @@ import {
   RESURRECT_COOLDOWN_MS,
   RESURRECT_POLL_MS,
   resetResurrectionState,
+  resolveLauncherCommand,
   resurrectLauncher,
 } from "../tray/resurrect";
-import type { ResurrectionDeps } from "../tray/resurrect";
+import type { LauncherCommand, ResurrectionDeps } from "../tray/resurrect";
 import { classifyTrayState, consoleUrlFallback, describeTrayState } from "../tray/state";
 import { classifyUpdateOutcome, watchUpdate } from "../tray/update-watch";
 import type { UpdateStateFrame } from "../tray/control-client";
@@ -258,6 +259,24 @@ describe("watchUpdate", () => {
   });
 });
 
+describe("resolveLauncherCommand", () => {
+  it("resolves a source checkout from the supplied nested directory", async () => {
+    const root = await tempRoot();
+    const startDir = join(root, "cli", "src");
+    await mkdir(startDir, { recursive: true });
+    await mkdir(join(root, "src"));
+    await writeFile(join(root, "src", "app.ts"), "export {};\n");
+    await writeFile(join(root, "src", "main.ts"), "export {};\n");
+    const entry = join(startDir, "main.ts");
+    await writeFile(entry, "export {};\n");
+
+    expect(resolveLauncherCommand(startDir, 24_123)).toEqual({
+      file: process.execPath,
+      args: ["run", entry, "tray", "--headless", "--no-open", "--port", "24123"],
+    });
+  });
+});
+
 describe("resurrectLauncher", () => {
   /** The repo root resolves a launcher entry; a fake path never would. */
   const repoRoot = join(import.meta.dir, "..", "..");
@@ -302,6 +321,47 @@ describe("resurrectLauncher", () => {
 
     expect(spawned).toBe(1);
     expect(result.kind).toBe("started");
+  });
+
+  it("resurrects the npm sibling entry independently of the gateway installation", async () => {
+    resetResurrectionState();
+    const root = await tempRoot();
+    const bundleDir = join(root, "npm global", "node_modules", "lianrouter", "dist");
+    const installRoot = join(root, "gateway installation");
+    await mkdir(bundleDir, { recursive: true });
+    await mkdir(installRoot);
+    const entry = join(bundleDir, "cli.js");
+    await writeFile(entry, "export {};\n");
+    await writeFile(join(bundleDir, "tray.js"), "export {};\n");
+    await writeFile(join(installRoot, "lianrouter.exe"), "gateway fixture");
+    const expectedCommand = {
+      file: process.execPath,
+      args: [entry, "tray", "--headless", "--no-open", "--port", "24123"],
+    };
+    expect(resolveLauncherCommand(bundleDir, 24_123)).toEqual(expectedCommand);
+
+    const commands: LauncherCommand[] = [];
+    let handshakePid = 111;
+    const result = await resurrectLauncher(
+      baseDeps({
+        installRoot,
+        startDir: bundleDir,
+        gatewayPort: 24_123,
+        spawn: (command) => {
+          commands.push(command);
+          return 4_242;
+        },
+        readHandshakePid: () => handshakePid,
+        sleep: async () => {
+          handshakePid = 4_242;
+        },
+      }),
+      111,
+    );
+
+    expect(commands).toEqual([expectedCommand]);
+    expect(result).toEqual({ kind: "started", pid: 4_242 });
+    resetResurrectionState();
   });
 
   it("refuses a second spawn while one is in flight", async () => {
@@ -361,11 +421,28 @@ describe("resurrectLauncher", () => {
     resetResurrectionState();
   });
 
-  it("fails with the launcher path when no entry exists", async () => {
+  it("reports no entry without spawning the gateway or an unrelated install-root CLI", async () => {
     resetResurrectionState();
     const isolated = await mkdtemp(join(tmpdir(), "lianrouter-no-entry-"));
     tempDirs.push(isolated);
-    const result = await resurrectLauncher(baseDeps({ installRoot: isolated, startDir: isolated }), 111);
+    const installRoot = join(isolated, "gateway");
+    await mkdir(join(installRoot, "dist"), { recursive: true });
+    await writeFile(join(installRoot, "dist", "cli.js"), "export {};\n");
+    await writeFile(join(installRoot, "lianrouter.exe"), "gateway fixture");
+    let spawned = 0;
+    expect(resolveLauncherCommand(isolated)).toBeUndefined();
+    const result = await resurrectLauncher(
+      baseDeps({
+        installRoot,
+        startDir: isolated,
+        spawn: () => {
+          spawned += 1;
+          return 4_242;
+        },
+      }),
+      111,
+    );
+    expect(spawned).toBe(0);
     expect(result.kind).toBe("failed");
     if (result.kind !== "failed") return;
     expect(result.reason).toContain("no launcher entry");

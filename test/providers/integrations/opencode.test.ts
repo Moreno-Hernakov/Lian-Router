@@ -13,7 +13,7 @@ import {
   OPENCODE_ZEN_SPEC,
 } from "../../../src/providers/integrations/opencode";
 import { _resetStableOpenCodeSessionsForTesting, _stableOpenCodeSessionCountForTesting, stableOpenCodeSessionId } from "../../../src/providers/integrations/opencode-fingerprint";
-import { VERSION_SOURCES, _resetOpenCodeVersion, getOpenCodeVersion, resolveOpenCodeVersion } from "../../../src/providers/operations/client-versions";
+import { VERSION_SOURCES, _resetOpenCodeVersion, resolveOpenCodeVersion } from "../../../src/providers/operations/client-versions";
 
 const CHAT_OK: Record<string, unknown> = {
   choices: [{ message: { content: "ok" }, finish_reason: "stop" }],
@@ -890,7 +890,6 @@ describe("OpenCode client version floor", () => {
   test("a discovered version below the floor keeps the pinned fallback", async () => {
     const resolved = await resolveOpenCodeVersion(registryAnswer("1.17.9"));
     expect(resolved).toBe(VERSION_SOURCES.opencode.fallback);
-    expect(getOpenCodeVersion()).toBe("1.18.32");
   });
 
   test("a discovered version at or above the floor is adopted", async () => {

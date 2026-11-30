@@ -41,5 +41,7 @@ describe("default provider composition", () => {
     expect(await registry.resolveModelDiscovery("openai")).toBeDefined();
     expect(registry.modelDiscoveryRequiresCredential("opencodeft")).toBe(false);
     expect(registry.modelDiscoveryRequiresCredential("openai")).toBe(true);
+    expect(registry.modelDiscoveryMode("antigravity")).toBe("replace");
+    expect(registry.modelDiscoveryMode("openai")).toBe("merge");
   });
 });

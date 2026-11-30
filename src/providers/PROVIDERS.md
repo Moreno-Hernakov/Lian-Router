@@ -349,10 +349,14 @@ database. Per-provider entry points live in `integrations/`, registered as each 
   `/v1/chat/completions` rows the adapter rejects with `capability_unsupported`. `test/providers/discovery/
   discovery-request-contract.test.ts` pins the URL and auth header of every wired provider's request, so a
   wrong header cannot pass as "wired".
-- **One discovery input.** `DiscoveryInput` is the credential-scoped entry shape every adapter's
-  `discover*Models` takes: `credential`, optional `signal`, optional injectable `fetcher`.
-  `ProviderModelDiscovery` (`context => ModelDefinition[] | null`) types the registry-facing boundary; a
-  `null` return means "no data", never an error.
+- **Discovery replacement policy.** A provider declares `modelDiscoveryMode` as `merge` (default) or
+  `replace`. Merge retains the existing additive `/models` contract. Replace mode accepts only a
+  nonempty live roster, upserts its metadata and removes absent builtin/discovered `(model, endpoint)`
+  rows for that provider in one transaction; manual rows are operator-owned and preserved. Startup
+  seeding skips a replacement provider once any discovered rows exist, so a fetched snapshot survives
+  restart while a first-run install still receives its bundled fallback.
+  Antigravity uses replacement because its static roster is only a fallback; account `fetchAvailableModels`
+  is authoritative. Failed/empty discovery does not mutate rows.
 - **Tolerant `/models` parsing.** `fetchOpenAICompatibleModels` accepts `data|models|items` envelopes and
   assorted pricing/context field names, detects chat-vs-responses wire families per entry, sanitizes unknown
   ids via `sanitizeUpstreamLabel`, and falls back to the offline billing catalog: `modelsDevCatalog` loads
@@ -484,14 +488,7 @@ resolution, account health, credential decryption, CLI identity headers, session
 deadlines. Routing, console, and discovery consume providers through these services — never by importing
 `integrations/` or hardcoding hosts, versions, or health thresholds.
 
-- **Catalog materialization.** `seedBundledProviders` idempotently inserts every `BUNDLED_PROVIDER_MODULES`
-  row (`onConflictDoNothing`, then a compatibility-profile merge `UPDATE`). It never prunes: a provider
-  removed from the bundle keeps its global `providers` row, because deleting that row would cascade its
-  accounts, models, and routing settings for a removal the operator may not have intended. The row is
-  surfaced as `stale` and the operator deletes it explicitly (see `CONSOLE.md`). `seedBundledModels` persists the
-  compiled `ModelDefinition` maps and deletes stale `builtin` rows by the `(model, endpoint)` composite key,
-  so a moved endpoint never leaves a duplicate dead route. `registerByokProviders` / `syncByokProvider` wire
-  tenant-supplied endpoints with SSRF validation.
+- **Catalog materialization.** `seedBundledProviders` inserts shipped provider rows but never prunes them, because deleting a provider cascades its accounts, models, and routing settings. `seedBundledModels` reconciles compiled fallback rows by `(model, endpoint)`. A provider using `modelDiscoveryMode: "replace"` retains its discovered snapshot and operator-added manual rows across restarts; before the first successful fetch, its bundled fallback is seeded. `registerByokProviders` / `syncByokProvider` wire tenant-supplied endpoints with SSRF validation.
 - **Three cache layers.** `getCachedModels` caches the loader *promise* per provider for the process lifetime
   (LRU-bounded, failures evicted so they retry). `getCachedModelDiscovery` caches only credential-free
   discovery (e.g. Cline's public roster) for 10 minutes. `getCachedVersion` caches version strings in a TTL

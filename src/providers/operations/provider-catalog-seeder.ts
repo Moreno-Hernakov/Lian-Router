@@ -2,40 +2,42 @@
 import { and, eq, sql } from "drizzle-orm";
 import type { LianRouterDatabase } from "../../persistence/postgres";
 import { models } from "../../persistence/schema";
-import type { ModelDefinition } from "../provider-registry";
+import type { ModelDefinition, ProviderRegistry } from "../provider-registry";
 
-/** Persists compiled provider model metadata and reconciles drifted capability flags. */
 export async function seedBundledModels(
   db: LianRouterDatabase,
   builtinModels: ReadonlyMap<string, readonly ModelDefinition[]>,
+  registry: ProviderRegistry,
 ): Promise<void> {
+  const replacementModes = new Set(
+    [...builtinModels.keys()].filter((providerId) => registry.modelDiscoveryMode(providerId) === "replace"),
+  );
+  const discoveredProviders = new Set<string>();
+  const manualModels = new Map<string, Set<string>>();
+  for (const providerId of replacementModes) {
+    const existingRows = await db
+      .select({ modelId: models.modelId, source: models.source })
+      .from(models)
+      .where(eq(models.providerId, providerId));
+    if (existingRows.some((row) => row.source === "discovered")) discoveredProviders.add(providerId);
+    const manualIds = new Set(existingRows.filter((row) => row.source === "manual").map((row) => row.modelId));
+    if (manualIds.size > 0) manualModels.set(providerId, manualIds);
+  }
   for (const [providerId, definitions] of builtinModels) {
-    if (definitions.length === 0) continue;
-    // Drop builtin rows the current catalog no longer declares, including rows
-    // whose model id is still present but whose endpoint path drifted (e.g. a
-    // provider that moved from `/chat/completions` to `/v2/chat/completions`).
-    // The unique key is (provider, model, endpoint), so a changed endpoint
-    // would otherwise insert a second row and leave the stale route behind —
-    // the model list would then show duplicates and probes could hit the dead
-    // path. Composite `NOT IN` keeps exactly the (model, endpoint) pairs the
-    // catalog owns.
-    const pairs = definitions.map(
-      (definition) => sql`(${definition.modelId}, ${definition.endpointPath})`,
-    );
-    await db
-      .delete(models)
-      .where(
-        and(
-          eq(models.providerId, providerId),
-          eq(models.source, "builtin"),
-          sql`(${models.modelId}, ${models.endpointPath}) NOT IN (${sql.join(pairs, sql`, `)})`,
-        ),
-      );
+    if (definitions.length === 0 || (replacementModes.has(providerId) && discoveredProviders.has(providerId))) continue;
+    const pairs = definitions.map((definition) => sql`(${definition.modelId}, ${definition.endpointPath})`);
+    await db.delete(models).where(and(
+      eq(models.providerId, providerId),
+      eq(models.source, "builtin"),
+      sql`(${models.modelId}, ${models.endpointPath}) NOT IN (${sql.join(pairs, sql`, `)})`,
+    ));
   }
   const now = new Date();
   const seen = new Set<string>();
-  const rows = [...builtinModels.entries()].flatMap(([providerId, definitions]) =>
-    definitions.flatMap((definition) => {
+  const rows = [...builtinModels.entries()]
+    .filter(([providerId]) => !discoveredProviders.has(providerId))
+    .flatMap(([providerId, definitions]) => definitions.flatMap((definition) => {
+      if (manualModels.get(providerId)?.has(definition.modelId)) return [];
       const key = `${providerId}\u0000${definition.modelId}\u0000${definition.endpointPath}`;
       if (seen.has(key)) return [];
       seen.add(key);
@@ -57,16 +59,11 @@ export async function seedBundledModels(
           enabled: true,
         },
       ];
-    }),
-  );
+    }));
   if (rows.length === 0) return;
-  // Reconcile static metadata on conflict rather than skipping: capability
-  // flags (toolCall/reasoning/webSearch), wire family, limits, and cost can
-  // drift on a pre-existing row (e.g. a discovery seeded `tool_call=false`
-  // before the static catalog was corrected). `source` is forced back to
-  // `builtin`: a fetch upsert may have flipped a builtin row to `discovered`,
-  // and the static catalog owns these ids. `enabled` is operator-owned and
-  // must never be reset here.
+  // Static metadata belongs only to fallback rows. Discovered snapshots carry
+  // live limits and capability flags; preserving them is what keeps a replace
+  // roster stable across restarts. `enabled` remains operator-owned.
   await db.insert(models).values(rows).onConflictDoUpdate({
     target: [models.providerId, models.modelId, models.endpointPath],
     set: {

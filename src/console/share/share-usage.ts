@@ -1,6 +1,7 @@
 import { and, desc, eq, gt, gte, inArray, isNotNull, sql, type SQL } from "drizzle-orm";
 import type { LianRouterDatabase } from "../../persistence/postgres";
 import type { ApiKeyRecord } from "../../persistence/api-key-store";
+import { isRecord } from "../../protocol/primitives";
 import { CachedPreferencesReader, DrizzlePreferencesReader } from "../../persistence/tenant-preferences";
 import { maskClientIp } from "../../observability/redaction";
 import {
@@ -202,8 +203,8 @@ async function readSharedKeyPrompts(
   const frames = await readPayloadFrames(linked.map((entry) => entry.reference));
   frames.forEach((frame, index) => {
     const requestId = linked[index]?.requestId;
-    if (requestId === undefined) return;
-    const prompt = extractPromptText(frame);
+    if (requestId === undefined || !isRecord(frame)) return;
+    const prompt = extractPromptText(frame["request_body"]);
     if (prompt !== undefined) promptByRequest.set(requestId, prompt);
   });
   return promptByRequest;

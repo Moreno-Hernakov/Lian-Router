@@ -65,6 +65,7 @@ const antigravityModel = (
   contextLimit: number,
   outputLimit: number,
   reasoning: boolean,
+  vision = true,
 ): ModelDefinition =>
   defineModel({
     id: modelId,
@@ -72,92 +73,42 @@ const antigravityModel = (
     endpoint: GENERATE_PATH,
     ctx: contextLimit,
     out: outputLimit,
-    vision: true,
+    vision,
     reasoning,
     toolCall: true,
     webSearch: false,
   });
 
+// Enabled fetchAvailableModels roster; aliases below resolve to these exact IDs.
 export const ANTIGRAVITY_MODELS: readonly ModelDefinition[] = [
-  // Claude via Antigravity (Anthropic-branded SKUs, Gemini wire).
-  // 4-5 kept for backwards-compat with existing aliases/combos; 4-6 is the
-  // current generation seen in live catalog and wire-profile overrides.
-  antigravityModel("claude-sonnet-4-5", 250_000, 64_000, true),
-  antigravityModel("claude-opus-4-5", 250_000, 64_000, true),
-  antigravityModel("claude-sonnet-4-6", 1_000_000, 64_000, true),
-  antigravityModel("claude-opus-4-6", 1_000_000, 64_000, true),
-  // Gemini
+  antigravityModel("claude-sonnet-4-6", 250_000, 64_000, true),
+  antigravityModel("claude-opus-4-6-thinking", 250_000, 64_000, true),
   antigravityModel("gemini-2.5-flash", 1_048_576, 65_535, true),
+  antigravityModel("gemini-2.5-flash-thinking", 1_048_576, 65_535, true),
   antigravityModel("gemini-2.5-flash-lite", 1_048_576, 65_535, true),
-  antigravityModel("gemini-2.5-pro", 1_048_576, 65_536, true),
   antigravityModel("gemini-3-flash", 1_048_576, 65_536, true),
-  antigravityModel("gemini-3-pro-image", 200_000, 64_000, false),
-  antigravityModel("gemini-3.1-flash-image", 200_000, 64_000, false),
+  antigravityModel("gemini-3.1-flash-image", 65_536, 65_536, false),
   antigravityModel("gemini-3.1-flash-lite", 1_048_576, 65_535, true),
-  antigravityModel("gemini-3.1-pro", 1_048_576, 65_535, true),
-  // Gemini 3.5 Flash — GA (Google announcement 2026-06-08).
-  antigravityModel("gemini-3.5-flash", 1_048_576, 65_536, true),
-  // Effort-routed Gemini flash variants surfaced in the Antigravity quota
-  // registry and the inferhub marketplace catalog. Logical ids collapse via
-  // `collapseAntigravityVariant` so the console lists one row per family.
-  antigravityModel("gemini-3.6-flash", 1_048_576, 65_536, true),
-  antigravityModel("gemini-3.6-flash-low", 1_048_576, 65_536, true),
-  antigravityModel("gemini-3.6-flash-medium", 1_048_576, 65_536, true),
-  antigravityModel("gemini-3.6-flash-high", 1_048_576, 65_536, true),
-  antigravityModel("gemini-3.7-flash", 1_048_576, 65_536, true),
-  antigravityModel("gemini-3.7-flash-low", 1_048_576, 65_536, true),
-  antigravityModel("gemini-3.7-flash-medium", 1_048_576, 65_536, true),
-  antigravityModel("gemini-3.7-flash-high", 1_048_576, 65_536, true),
-  antigravityModel("gemini-3.8-flash", 1_048_576, 65_536, true),
+  antigravityModel("gemini-3.5-flash-lite", 1_048_576, 65_535, true),
   antigravityModel("gemini-3.8-flash-low", 1_048_576, 65_536, true),
   antigravityModel("gemini-3.8-flash-medium", 1_048_576, 65_536, true),
   antigravityModel("gemini-3.8-flash-high", 1_048_576, 65_536, true),
-  // GPT-OSS
-  antigravityModel("gpt-oss-120b", 131_072, 32_768, true),
-  // Gemini 4 families (hydrogen / carbon / argon / neon). Each effort tier is a
-  // separate upstream deployment; `xhigh` exists only on hydrogen and neon,
-  // matching the roster 9router publishes and the ids upstream accepts. The
-  // console collapses the tiers onto one row per family.
-  antigravityModel("gemini-4-hydrogen", 1_048_576, 65_536, true),
-  antigravityModel("gemini-4-hydrogen-xhigh", 1_048_576, 65_536, true),
-  antigravityModel("gemini-4-hydrogen-high", 1_048_576, 65_536, true),
-  antigravityModel("gemini-4-hydrogen-medium", 1_048_576, 65_536, true),
-  antigravityModel("gemini-4-hydrogen-low", 1_048_576, 65_536, true),
-  antigravityModel("gemini-4-carbon", 1_048_576, 65_536, true),
-  antigravityModel("gemini-4-carbon-high", 1_048_576, 65_536, true),
-  antigravityModel("gemini-4-carbon-medium", 1_048_576, 65_536, true),
-  antigravityModel("gemini-4-carbon-low", 1_048_576, 65_536, true),
-  antigravityModel("gemini-4-argon", 1_048_576, 65_536, true),
-  antigravityModel("gemini-4-argon-medium", 1_048_576, 65_536, true),
-  antigravityModel("gemini-4-argon-low", 1_048_576, 65_536, true),
-  antigravityModel("gemini-4-neon", 1_048_576, 65_536, true),
-  antigravityModel("gemini-4-neon-xhigh", 1_048_576, 65_536, true),
-  antigravityModel("gemini-4-neon-high", 1_048_576, 65_536, true),
-  antigravityModel("gemini-4-neon-medium", 1_048_576, 65_536, true),
-  antigravityModel("gemini-4-neon-low", 1_048_576, 65_536, true),
-  // Current-generation ids the published roster lists as their own names.
-  // Each maps to a live deployment through `antigravityWireModelId`; the
-  // `-high`/`-medium`/`-low` rows are separate upstream ids, not aliases of
-  // one another, so a client pinned to an effort tier gets that tier.
-  antigravityModel("gemini-4-argon-high", 1_048_576, 65_536, true),
-  antigravityModel("gemini-3.1-pro-high", 1_048_576, 65_535, true),
-  antigravityModel("gemini-pro-agent", 1_048_576, 65_535, true),
-  antigravityModel("gemini-3.1-pro-low", 1_048_576, 65_535, true),
-  antigravityModel("claude-sonnet-5-5-max", 1_000_000, 64_000, true),
-  antigravityModel("claude-sonnet-5-5", 1_000_000, 64_000, true),
-  antigravityModel("claude-sonnet-5-5-high", 1_000_000, 64_000, true),
-  antigravityModel("claude-sonnet-5-5-medium", 1_000_000, 64_000, true),
-  antigravityModel("claude-sonnet-5-5-low", 1_000_000, 64_000, true),
-  antigravityModel("claude-opus-5-5-max", 1_000_000, 64_000, true),
-  antigravityModel("claude-opus-5-5", 1_000_000, 64_000, true),
-  antigravityModel("claude-opus-5-5-high", 1_000_000, 64_000, true),
-  antigravityModel("claude-opus-5-5-medium", 1_000_000, 64_000, true),
-  antigravityModel("claude-opus-5-5-low", 1_000_000, 64_000, true),
-  antigravityModel("claude-opus-4-6-thinking", 1_000_000, 64_000, true),
-  antigravityModel("gpt-oss-120b-medium", 131_072, 32_768, true),
-  // Tab preview (short-context)
-  antigravityModel("tab_flash_lite_preview", 16_384, 4_096, false),
-  antigravityModel("tab_jump_flash_lite_preview", 16_384, 4_096, false),
+  antigravityModel("gemini-3.8-flash-tiered", 1_048_576, 65_536, true),
+  antigravityModel("gemini-4-hydrogen-low", 1_048_576, 262_144, true),
+  antigravityModel("gemini-4-hydrogen-medium", 1_048_576, 262_144, true),
+  antigravityModel("gemini-4-hydrogen-high", 1_048_576, 262_144, true),
+  antigravityModel("gemini-4-hydrogen-xhigh", 1_048_576, 262_144, true),
+  antigravityModel("gemini-4-hydrogen-tiered-high", 1_048_576, 262_144, true),
+  antigravityModel("gemini-4-hydrogen-tiered-xhigh", 1_048_576, 262_144, true),
+  antigravityModel("gemini-4-hydrogen-sonar", 1_048_576, 65_536, true),
+  antigravityModel("gpt-oss-120b-medium", 131_072, 32_768, true, false),
+  antigravityModel("tab_flash_lite_preview", 16_384, 4_096, false, false),
+  antigravityModel("tab_jump_flash_lite_preview", 16_384, 4_096, false, false),
+  // Family defaults keep their established effort while targeting live deployments.
+  antigravityModel("claude-opus-4-6", 250_000, 64_000, true),
+  antigravityModel("gemini-3.8-flash", 1_048_576, 65_536, true),
+  antigravityModel("gemini-4-hydrogen", 1_048_576, 262_144, true),
+  antigravityModel("gpt-oss-120b", 131_072, 32_768, true, false),
 ];
 
 
@@ -694,9 +645,6 @@ function buildAntigravityEnvelope(
     used_claude: String(logicalModelId.includes("claude")),
     used_claude_conservative: String(logicalModelId.includes("claude")),
   };
-  if (profile?.modelEnum) {
-    labels["model_enum"] = profile.modelEnum;
-  }
 
   const existingContents = Array.isArray(geminiPayload["contents"])
     ? (geminiPayload["contents"] as Record<string, unknown>[])
