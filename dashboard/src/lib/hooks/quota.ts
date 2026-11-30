@@ -658,9 +658,21 @@ export interface XingchiCheckinState {
   readonly nextClaimAt: string | null;
 }
 
-/** One xingchi account in the balance snapshot. */
+/** How an account can talk to the vendor: session, API key only, or nothing usable. */
+export type XingchiAccountAuth = "session" | "api_key_only" | "unlinked";
+
+/**
+ * One xingchi account row.
+ *
+ * The console merges the provider-account table (what the Accounts card shows)
+ * with the vendor-session snapshot, so an API-key-only account appears here
+ * with `balance: null` and `auth: "api_key_only"` instead of vanishing.
+ */
 export interface XingchiAccountBalance {
-  readonly email: string;
+  readonly email: string | null;
+  readonly label: string | null;
+  readonly providerAccountId: string | null;
+  readonly auth: XingchiAccountAuth;
   readonly balance: number | null;
   readonly frozen: number | null;
   readonly totalRecharged: number | null;
@@ -735,6 +747,71 @@ export interface XingchiAutoClaimState {
   readonly enabled: boolean;
   readonly lastRunAt: string | null;
   readonly nextRunAt: string | null;
+}
+
+/** One dedicated-quota group: weekly spend against its own limit. */
+export interface XingchiDedicatedGroup {
+  readonly name: string;
+  readonly spent: number;
+  readonly limit: number;
+  readonly pct: number;
+  readonly weekSpent: number;
+  readonly nextTierText: string;
+}
+
+export interface XingchiDedicatedQuota {
+  readonly available: number;
+  readonly nextResetAt: string | null;
+  readonly groups: readonly XingchiDedicatedGroup[];
+}
+
+export interface XingchiRebateTier {
+  readonly spend: number;
+  readonly reward: number;
+  readonly reached: boolean;
+}
+
+export interface XingchiRebates {
+  readonly todayAmount: number;
+  readonly spentToday: number;
+  readonly nextTierText: string;
+  readonly tiers: readonly XingchiRebateTier[];
+  readonly resetsAt: string | null;
+}
+
+export interface XingchiWheel {
+  readonly spins: number;
+  readonly boxes: number;
+  readonly spendProgress: number;
+  readonly nextSpinText: string;
+  readonly resetsAt: string | null;
+}
+
+/** The vendor's three panels for one account, as the console route serves them. */
+export interface XingchiAccountStats {
+  readonly email: string;
+  readonly dedicatedQuota: XingchiDedicatedQuota;
+  readonly rebates: XingchiRebates;
+  readonly wheel: XingchiWheel;
+}
+
+/**
+ * Reads one account's vendor statistics. The route rotates that account's
+ * session (refresh tokens are single-use), so the query only runs while a row
+ * has its dialog open.
+ */
+export function useXingchiAccountStats(email: string | null) {
+  return useQuery({
+    queryKey: queryKeys.quota.xingchiAccountStats(email ?? ""),
+    queryFn: (context) =>
+      consoleRequest<XingchiAccountStats>(
+        `/quota/xingchi-account-stats?email=${encodeURIComponent(email ?? "")}`,
+        { signal: querySignal(context) },
+      ),
+    enabled: email !== null && email.length > 0,
+    staleTime: 20_000,
+    retry: false,
+  });
 }
 
 /** Reads the persisted auto-claim toggle plus the scheduler's last/next run. */

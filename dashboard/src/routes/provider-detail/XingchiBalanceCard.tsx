@@ -10,7 +10,7 @@
  * no rows. The card renders that state as an empty snapshot, not a zero
  * balance — a zero would read as "spent", which is a different fact.
  */
-import { Check, CalendarCheck, Loader2, Power, RefreshCw } from "lucide-react";
+import { BarChart3, Check, CalendarCheck, Loader2, Power, RefreshCw } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
@@ -29,6 +29,7 @@ import {
   type XingchiCheckinState,
 } from "../../lib/hooks/quota";
 import { toast } from "../../lib/toast";
+import { XingchiStatsDialog } from "./XingchiStatsDialog";
 
 export function supportsXingchiBalance(providerId: string): boolean {
   return providerId.trim().toLowerCase() === "xingchi";
@@ -77,13 +78,17 @@ function XingchiAccountRow({
   account,
   busy,
   onCheckin,
+  onStats,
 }: {
   readonly account: XingchiAccountBalance;
   readonly busy: boolean;
   readonly onCheckin: (email: string) => void;
+  readonly onStats: (account: XingchiAccountBalance) => void;
 }): ReactNode {
   const state = checkinState(account.checkin);
   const settled = account.checkin !== null && (!account.checkin.enabled || account.checkin.claimedToday);
+  const sessionLinked = account.auth === "session" && account.email !== null;
+  const name = account.email ?? account.label ?? "xingchi account";
 
   return (
     <div
@@ -99,10 +104,12 @@ function XingchiAccountRow({
     >
       <div style={{ display: "flex", flexDirection: "column", gap: "2px", minWidth: 0 }}>
         <span style={{ fontSize: "13px", fontWeight: 500, color: "var(--text-primary)" }}>
-          {account.email}
+          {name}
         </span>
         <Inline gap="6px">
-          <Badge tone={state.tone}>{state.text}</Badge>
+          {account.auth === "api_key_only" ? <Badge tone="warn">session not linked</Badge> : null}
+          {account.auth === "unlinked" ? <Badge tone="disabled">unlinked</Badge> : null}
+          {sessionLinked ? <Badge tone={state.tone}>{state.text}</Badge> : null}
           {account.error !== null ? (
             <span style={{ fontSize: "11.5px", color: "var(--text-secondary)" }}>{account.error}</span>
           ) : null}
@@ -120,6 +127,15 @@ function XingchiAccountRow({
         <Button
           variant="secondary"
           size="sm"
+          icon={<BarChart3 size={13} />}
+          onClick={() => onStats(account)}
+          title={`Vendor quota, rebates and lucky-wheel state for ${name}`}
+        >
+          Stats
+        </Button>
+        <Button
+          variant="secondary"
+          size="sm"
           icon={
             busy ? (
               <Loader2 size={13} className="animate-spin" />
@@ -129,12 +145,16 @@ function XingchiAccountRow({
               <CalendarCheck size={13} />
             )
           }
-          disabled={busy || settled}
-          onClick={() => onCheckin(account.email)}
+          disabled={busy || settled || !sessionLinked}
+          onClick={() => {
+            if (account.email !== null) onCheckin(account.email);
+          }}
           title={
-            settled
-              ? "Nothing to claim for this account right now."
-              : `Run today's xingchi check-in for ${account.email}`
+            !sessionLinked
+              ? "Check-in needs the vendor dashboard session for this email; an API key cannot claim it."
+              : settled
+                ? "Nothing to claim for this account right now."
+                : `Run today's xingchi check-in for ${name}`
           }
         >
           {busy ? "Checking in…" : settled ? "Checked in" : "Check in"}
@@ -169,6 +189,7 @@ export function XingchiBalanceCard({ providerId }: { readonly providerId: string
   const autoClaim = useXingchiAutoClaim();
   const setAutoClaim = useSetXingchiAutoClaim();
   const [summary, setSummary] = useState<string | null>(null);
+  const [statsAccount, setStatsAccount] = useState<XingchiAccountBalance | null>(null);
   const autoEnabled = autoClaim.data?.enabled === true;
 
   if (!supportsXingchiBalance(providerId)) return null;
@@ -210,6 +231,7 @@ export function XingchiBalanceCard({ providerId }: { readonly providerId: string
   };
 
   return (
+    <>
     <Card>
       <CardHeader
         title="Xingchi accounts"
@@ -283,8 +305,8 @@ export function XingchiBalanceCard({ providerId }: { readonly providerId: string
           </p>
         ) : !available ? (
           <EmptyState
-            title="No balance snapshot yet"
-            message="The balance snapshot has not been written yet. It appears after the quota collector's first pass; refresh once it has run."
+            title="No xingchi accounts yet"
+            message="Add an account with an API key, or import a vendor dashboard session, and it will appear here."
           />
         ) : (
           <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
@@ -304,10 +326,11 @@ export function XingchiBalanceCard({ providerId }: { readonly providerId: string
               <div style={{ display: "grid", gap: "8px" }}>
                 {accounts.map((account) => (
                   <XingchiAccountRow
-                    key={account.email}
+                    key={account.providerAccountId ?? account.email ?? "xingchi-row"}
                     account={account}
                     busy={checkin.isPending && checkin.variables?.email === account.email}
                     onCheckin={runCheckin}
+                    onStats={setStatsAccount}
                   />
                 ))}
               </div>
@@ -319,5 +342,13 @@ export function XingchiBalanceCard({ providerId }: { readonly providerId: string
         )}
       </CardBody>
     </Card>
+    <XingchiStatsDialog
+      open={statsAccount !== null}
+      email={statsAccount?.email ?? null}
+      auth={statsAccount?.auth ?? "unlinked"}
+      label={statsAccount?.email ?? statsAccount?.label ?? "xingchi account"}
+      onClose={() => setStatsAccount(null)}
+    />
+    </>
   );
 }
