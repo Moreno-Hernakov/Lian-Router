@@ -459,7 +459,7 @@ export class ControlServer {
           ? ["open", url]
           : ["xdg-open", url];
     try {
-      const child = Bun.spawn(command, { stdout: "ignore", stderr: "ignore", stdin: "ignore" });
+      const child = Bun.spawn(command, { stdout: "ignore", stderr: "ignore", stdin: "ignore", windowsHide: true });
       void child.exited;
     } catch {
       this.options.logLine?.(`could not open ${url}; open it manually`);

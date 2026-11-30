@@ -437,6 +437,13 @@ export class GatewaySupervisor {
         // only changes the console attachment; `unref` is what releases it and
         // that stays explicit in `detach()`.
         detached: true,
+        // `detached` alone still leaves Bun starting the child as a console
+        // application, so the host allocates a window for it. Every supervisor
+        // respawn would flash and hold one — visible, closable, and closing it
+        // is what kills the gateway. `windowsHide` is what the tray launcher
+        // and the hand-off successor already set; the supervisor is the third
+        // spawn site and needs the same half.
+        windowsHide: true,
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -645,7 +652,7 @@ export class GatewaySupervisor {
       args.push("/F");
     }
     try {
-      const killer = Bun.spawn(args, { stdout: "ignore", stderr: "ignore", stdin: "ignore" });
+      const killer = Bun.spawn(args, { stdout: "ignore", stderr: "ignore", stdin: "ignore", windowsHide: true });
       await killer.exited;
     } catch {
       // taskkill missing (stripped Windows image): fall back to the pid kill

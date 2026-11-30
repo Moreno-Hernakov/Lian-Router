@@ -726,7 +726,7 @@ function openBrowser(url: string): void {
         ? ["open", url]
         : ["xdg-open", url];
   try {
-    const child = Bun.spawn(command, { stdout: "ignore", stderr: "ignore", stdin: "ignore" });
+    const child = Bun.spawn(command, { stdout: "ignore", stderr: "ignore", stdin: "ignore", windowsHide: true });
     void child.exited;
   } catch {
     console.log(`Could not open a browser; visit ${url}`);
