@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+### Antigravity Gemini 3.8 Flash routes use the live deployment IDs
+
+The low, medium, and high variants now keep the exact IDs returned by the
+account's `fetchAvailableModels` catalog. Appending `(low)`, `(medium)`, or
+`(high)` selected nonexistent deployments and returned upstream HTTP 404.
+The bare `gemini-3.8-flash` alias still selects the medium variant.
+
+### Restricted console pages can recheck access
+
+The Access Restricted screen now links back through the normal session guard.
+After a lockout expires or local dependencies recover, users can check access
+again without editing a stale `/console/banned` URL. Authentication and lockout
+checks remain enforced by the server.
+
 ## 2.4.13
 
 ### A capped upstream no longer kills the conversation it was refusing

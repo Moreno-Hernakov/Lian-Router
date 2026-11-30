@@ -214,10 +214,10 @@ const ANTIGRAVITY_MODEL_WIRE_PROFILES: Readonly<
   "gemini-3.7-flash-tiered(low)": { maxOutputTokens: 65536 },
   "gemini-3.7-flash-tiered(medium)": { maxOutputTokens: 65536 },
   "gemini-3.7-flash-tiered(high)": { maxOutputTokens: 65536 },
-  // Gemini 3.8 flash: dedicated per-effort deployments.
-  "gemini-3.8-flash-low(low)": { maxOutputTokens: 65536 },
-  "gemini-3.8-flash-medium(medium)": { maxOutputTokens: 65536 },
-  "gemini-3.8-flash-high(high)": { maxOutputTokens: 65536 },
+  // The live roster uses bare per-effort IDs; parenthesized variants return 404.
+  "gemini-3.8-flash-low": { maxOutputTokens: 65536 },
+  "gemini-3.8-flash-medium": { maxOutputTokens: 65536 },
+  "gemini-3.8-flash-high": { maxOutputTokens: 65536 },
   "gemini-3-flash-agent": {
     modelEnum: "MODEL_PLACEHOLDER_M132",
     maxOutputTokens: 65536,
@@ -307,11 +307,8 @@ export function antigravityWireModelId(modelId: string): string {
   if (modelId === "gemini-3.7-flash-low") return "gemini-3.7-flash-tiered(low)";
   if (modelId === "gemini-3.7-flash-medium") return "gemini-3.7-flash-tiered(medium)";
   if (modelId === "gemini-3.7-flash-high") return "gemini-3.7-flash-tiered(high)";
-  // Gemini 3.8 flash: per-effort wire ids (no shared `-tiered` deployment).
-  if (modelId === "gemini-3.8-flash") return "gemini-3.8-flash-medium(medium)";
-  if (modelId === "gemini-3.8-flash-low") return "gemini-3.8-flash-low(low)";
-  if (modelId === "gemini-3.8-flash-medium") return "gemini-3.8-flash-medium(medium)";
-  if (modelId === "gemini-3.8-flash-high") return "gemini-3.8-flash-high(high)";
+  // Gemini 3.8's effort is already part of its live deployment ID.
+  if (modelId === "gemini-3.8-flash") return "gemini-3.8-flash-medium";
   if (modelId === "gpt-oss-120b") return "gpt-oss-120b-medium";
   return modelId;
 }
