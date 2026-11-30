@@ -6,6 +6,7 @@ import { createShareRouter } from "./console/share/share-router";
 import { createShareUsagePort } from "./console/share/share-usage";
 import { createModelStatusRoutes } from "./console/status/routes";
 import { DrizzleShareLinkStore } from "./persistence/share-store";
+import { DrizzleShareIpBlockStore } from "./persistence/share-block-store";
 import { chatAdapter } from "./transport/surface/chat/adapter";
 import { responsesAdapter } from "./transport/surface/responses/adapter";
 import { messagesAdapter } from "./transport/surface/messages/adapter";
@@ -441,6 +442,7 @@ export function createGatewayApp(deps: GatewayAppDeps) {
         db: deps.db,
         shareStore: new DrizzleShareLinkStore(deps.db),
         shareActivity: createShareUsagePort(deps.db),
+        shareBlocks: new DrizzleShareIpBlockStore(deps.db),
         resolveClientIp: (request) => {
           const peer = peerAddresses.get(request);
           return peer

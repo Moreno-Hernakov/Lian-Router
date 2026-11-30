@@ -615,6 +615,48 @@ export const shareLinks = pgTable(
 
 
 /**
+ * Addresses refused shared access. A block carries the normalized client-IP
+ * key the gateway already writes into `api_keys.issued_client_ip_key`, so a
+ * block matches every key enrolled from that address without re-parsing text.
+ * Prefix keys (`v4cidr:`/`v6cidr:`) block a whole range.
+ *
+ * `revoked_child_key_id` records which child key the operator blocked from the
+ * dashboard; NULL means the block was created from the address alone (or the
+ * key was deleted afterwards). `ON DELETE SET NULL` keeps the block alive when
+ * a key is hard-deleted, which is what "block this IP" is supposed to mean.
+ * `release_at` is the operator's optional expiry; `released_at` records a
+ * manual lift.
+ */
+export const shareIpBlocks = pgTable(
+  "share_ip_blocks",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: tenantRefRequired(),
+    blockedClientIp: text("blocked_client_ip").notNull(),
+    blockedClientIpKey: text("blocked_client_ip_key").notNull(),
+    revokedChildKeyId: uuid("revoked_child_key_id").references(() => apiKeys.id, {
+      onDelete: "set null",
+    }),
+    reason: text("reason"),
+    createdAt: createdAtColumn(),
+    releasedAt: timestamp("released_at", { withTimezone: true }),
+    releaseAt: timestamp("release_at", { withTimezone: true }),
+  },
+  (table) => [
+    uniqueIndex("share_ip_blocks_active_uidx")
+      .on(table.tenantId, table.blockedClientIpKey)
+      .where(sql`${table.releasedAt} IS NULL`),
+    index("share_ip_blocks_tenant_created_idx").on(table.tenantId, table.createdAt),
+    check(
+      "share_ip_blocks_ip_key_check",
+      sql`${table.blockedClientIpKey} ~ '^(v4:[0-9]{1,10}|v6:[0-9a-f]{32}|v4cidr:[0-9]{1,10}/[0-9]{1,2}|v6cidr:[0-9a-f]{32}/[0-9]{1,3})$'`,
+    ),
+  ],
+);
+
+export type ShareIpBlock = typeof shareIpBlocks.$inferSelect;
+
+/**
  * Console dashboard users — distinct from API-key tenants.
  */
 export const consoleUsers = pgTable(
