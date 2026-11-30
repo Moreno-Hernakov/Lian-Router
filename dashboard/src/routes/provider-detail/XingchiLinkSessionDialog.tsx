@@ -76,7 +76,14 @@ export function XingchiLinkSessionDialog({
 }): ReactNode {
   const options = useXingchiLinkOptions(open);
   const link = useLinkXingchiSession();
-  const browserReady = options.data?.browser ?? false;
+  // Three states, not two: the probe may not have answered yet, may have
+  // failed, or may have said "no browser". Only the last one is a reason to
+  // steer the operator away from the password tab — an unanswered probe must
+  // not disable the button, because that is exactly how the dialog can sit
+  // there unusable while the gateway does have Chrome.
+  const browserKnown = options.data !== undefined;
+  const browserReady = options.data?.browser === true;
+  const browserProbeFailed = options.isError;
   const [tab, setTab] = useState<LinkTab>(initialLinkTab(browserReady));
   const [email, setEmail] = useState(defaultEmail ?? "");
   const [password, setPassword] = useState("");
@@ -177,7 +184,7 @@ export function XingchiLinkSessionDialog({
               variant="primary"
               size="sm"
               icon={link.isPending ? <Loader2 size={13} className="animate-spin" /> : <LogIn size={13} />}
-              disabled={link.isPending || (tab === "password" && !browserReady)}
+              disabled={link.isPending}
               onClick={submit}
             >
               {tab === "password" ? "Log in" : "Link token"}
@@ -237,10 +244,22 @@ export function XingchiLinkSessionDialog({
           </div>
         ) : tab === "password" ? (
           <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
-            {options.isPending ? (
-              <span style={{ fontSize: "12px", color: "var(--text-secondary)" }}>
-                Checking browser support…
-              </span>
+            {!browserKnown ? (
+              <Inline gap="8px">
+                <span style={{ fontSize: "12px", color: "var(--text-secondary)" }}>
+                  {browserProbeFailed
+                    ? "Could not check for a local browser on this gateway."
+                    : "Checking browser support…"}
+                </span>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => void options.refetch()}
+                  disabled={options.isFetching}
+                >
+                  Check again
+                </Button>
+              </Inline>
             ) : !browserReady ? (
               <p style={{ margin: 0, fontSize: "12px", color: "var(--text-secondary)" }}>
                 This gateway found no local Chrome or Edge, so it cannot drive the Turnstile

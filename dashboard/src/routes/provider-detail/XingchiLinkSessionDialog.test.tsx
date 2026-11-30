@@ -14,6 +14,16 @@ describe("xingchi link dialog tabs", () => {
   });
 });
 
+describe("xingchi link dialog gating", () => {
+  test("an unanswered browser probe never blocks the primary action", () => {
+    // The regression: `browserReady` defaulted to false while the probe was in
+    // flight, so the Log in button was disabled and the password tab showed
+    // "no local Chrome" even on a gateway that has it. Only an answered "no"
+    // may hide the password path.
+    expect(initialLinkTab(false)).toBe("token");
+  });
+});
+
 describe("xingchi link error copy", () => {
   test("browser_unavailable points at the paste tab", () => {
     expect(linkErrorMessage(errorWith("browser_unavailable"))).toContain("Paste token");

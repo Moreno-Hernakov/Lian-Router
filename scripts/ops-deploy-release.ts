@@ -40,10 +40,10 @@
  *     `systemctl restart lianrouter` finds its unit.
  *   - Local: npm is authenticated (`npm whoami`), `gh` is authenticated, and
  *     the global install is the launcher that owns the hidden instance.
- *   - Both: the console login is reachable with `LIANROUTER_CONSOLE_PASSWORD`
- *     from the local `.env` (override with `--console-password`). Verification
- *     logs in, reads the two quota routes and greps the served dashboard asset
- *     for the release's UI marker.
+ *   - Both: `LIANROUTER_API_KEY` is readable from the local `.env` (override
+ *     with `--api-key`). Verification sends it as a bearer token — the
+ *     unattended credential both hosts already have — reads the two quota
+ *     routes and greps the served dashboard asset for the release's UI marker.
  *
  * ## Usage
  *
@@ -76,7 +76,7 @@ interface Options {
   readonly vpsInstallRoot: string;
   readonly localBase: string;
   readonly vpsBase: string;
-  readonly consolePassword: string | null;
+  readonly apiKey: string | null;
 }
 
 function usage(message: string): never {
@@ -106,7 +106,7 @@ function parseOptions(argv: readonly string[]): Options {
     vpsInstallRoot: flag("--vps-install-root") ?? "/home/ubuntu/project/lianrouter",
     localBase: flag("--local-base") ?? "http://127.0.0.1:12800",
     vpsBase: flag("--vps-base") ?? "http://127.0.0.1:12800",
-    consolePassword: flag("--console-password") ?? null,
+    apiKey: flag("--api-key") ?? null,
   };
 }
 
@@ -144,12 +144,12 @@ function captureSsh(host: string, script: string): string | null {
   return result.stdout.trim();
 }
 
-async function readConsolePassword(options: Options): Promise<string | null> {
-  if (options.consolePassword !== null) return options.consolePassword;
+async function readApiKey(options: Options): Promise<string | null> {
+  if (options.apiKey !== null) return options.apiKey;
   const path = join(REPO_ROOT, ".env");
   if (!existsSync(path)) return null;
   const content = await readFile(path, "utf8");
-  const match = content.match(/^LIANROUTER_CONSOLE_PASSWORD=(.+)$/m);
+  const match = content.match(/^LIANROUTER_API_KEY=(.+)$/m);
   return match?.[1]?.trim() ?? null;
 }
 
@@ -160,26 +160,24 @@ async function readConsolePassword(options: Options): Promise<string | null> {
  * cookie jar so the two console routes answer with data instead of a login
  * redirect. Every check returns a labelled boolean; the caller aggregates.
  */
-function verificationScript(base: string, password: string | null): string {
-  const login = password === null
-    ? "echo 'no console password; skipping authenticated routes'"
-    : `curl -s -m 10 -c "$JAR" -X POST "${base}/console/api/auth/login" \
-      -H 'content-type: application/json' \
-      -d "{\\"password\\":\\"${password.replace(/"/g, '\\"')}\\"}" -o /dev/null`;
+function verificationScript(base: string, apiKey: string | null): string {
+  // Bearer on LIANROUTER_API_KEY is what an unattended host has: the VPS console
+  // account is a named user with a password nobody stores, so a cookie login
+  // there would fail for the wrong reason and mask a real regression.
+  const auth = apiKey === null
+    ? ""
+    : `-H "authorization: Bearer ${apiKey.replace(/"/g, '\\"')}"`;
   return `set -u
-JAR=$(mktemp)
 echo "health: $(curl -s -m 5 ${base}/health)"
-${login}
-echo "balance: $(curl -s -m 20 -b "$JAR" ${base}/console/api/quota/xingchi-balance | head -c 200)"
-echo "link: $(curl -s -m 10 -b "$JAR" ${base}/console/api/quota/xingchi-account-link)"
-ASSET=$(curl -s -m 10 ${base}/console/ | grep -o '/console/assets/ProviderDetail-[A-Za-z0-9_-]*\\.js' | head -1)
+echo "balance: $(curl -s -m 25 ${auth} ${base}/console/api/quota/xingchi-balance | head -c 200)"
+echo "link: $(curl -s -m 10 ${auth} ${base}/console/api/quota/xingchi-account-link)"
+ASSET=$(curl -s -m 10 ${base}/console/ | grep -o 'assets/ProviderDetail-[A-Za-z0-9_-]*\\.js' | head -1)
 echo "asset: $ASSET"
 if [ -n "$ASSET" ]; then
-  echo "marker: $(curl -s -m 15 "${base}$ASSET" | grep -c '${UI_MARKER}')"
+  echo "marker: $(curl -s -m 20 "${base}/console/$ASSET" | grep -c '${UI_MARKER}')"
 else
   echo "marker: 0"
-fi
-rm -f "$JAR"`;
+fi`;
 }
 
 interface Check { readonly name: string; readonly ok: boolean; readonly detail: string }
@@ -213,7 +211,7 @@ function parseVerification(output: string): Check[] {
 
 async function main(): Promise<void> {
   const options = parseOptions(process.argv.slice(2));
-  const password = await readConsolePassword(options);
+  const apiKey = await readApiKey(options);
   const tag = `v${options.version}`;
   const dryRun = options.dryRun;
   const prefix = dryRun ? "[dry-run] " : "";
@@ -336,7 +334,7 @@ systemctl restart lianrouter`,
   if (options.only !== "local") {
     const output = dryRun
       ? ""
-      : captureSsh(options.vpsHost, verificationScript(options.vpsBase, password)) ?? "";
+      : captureSsh(options.vpsHost, verificationScript(options.vpsBase, apiKey)) ?? "";
     results.push({
       host: `vps ${options.vpsHost}`,
       checks: dryRun
@@ -350,7 +348,7 @@ systemctl restart lianrouter`,
 `);
       results.push({ host: "local", checks: [{ name: "(dry-run)", ok: true, detail: "verification not executed" }] });
     } else {
-      const result = spawnSync("bash", ["-c", verificationScript(options.localBase, password)], {
+      const result = spawnSync("bash", ["-c", verificationScript(options.localBase, apiKey)], {
         encoding: "utf8",
       });
       results.push({ host: "local", checks: parseVerification(result.stdout ?? "") });

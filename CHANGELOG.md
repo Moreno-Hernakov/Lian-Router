@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.4.19
+
+### The link dialog's Log in button is never gated on an unresolved probe
+
+The browser check defaulted to "no browser" while its request was still in flight, so the primary
+button was disabled and the password tab announced a missing Chrome on a gateway that has one.
+Only an answered "no" hides the password path now; an unanswered or failed probe keeps the button
+live, names itself as unknown, and offers a retry.
+
 ## 2.4.18
 
 ### One vendor account is one row
