@@ -40,6 +40,11 @@ const BROWSER_CANDIDATES: readonly string[] = [
   "C:/Program Files/Microsoft/Edge/Application/msedge.exe",
   "/usr/bin/google-chrome",
   "/usr/bin/chromium",
+  // Ubuntu's packaging names the launcher `chromium-browser`; a snap install
+  // lands under /snap/bin. Both were missing, which is why a headless server
+  // reported "no browser" while Chromium was installed and driveable.
+  "/usr/bin/chromium-browser",
+  "/snap/bin/chromium",
   "/usr/bin/microsoft-edge",
   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
 ];
@@ -432,6 +437,10 @@ async function runLogin(
   let child: ChildProcess | null = null;
   let cdp: Cdp | null = null;
   try {
+    // A headless host has no window to show, so the browser must run headless
+    // or it exits immediately. `--no-sandbox` is required there too: the unit
+    // runs under systemd with no user namespace available.
+    const headless = process.platform === "linux" && !process.env["DISPLAY"];
     child = spawn(
       executable,
       [
@@ -440,8 +449,10 @@ async function runLogin(
         "--no-first-run",
         "--no-default-browser-check",
         "--disable-gpu",
+        "--disable-dev-shm-usage",
         "--disable-features=Translate",
         "--window-size=1000,760",
+        ...(headless ? ["--headless=new", "--no-sandbox"] : []),
         "about:blank",
       ],
       { stdio: "ignore", windowsHide: true },

@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.4.20
+
+### Headless hosts can run the vendor login too
+
+The browser lookup only knew `/usr/bin/chromium` and `/usr/bin/google-chrome`, so a Linux server
+with Ubuntu's `chromium-browser` (or a snap install) reported "no local Chrome or Edge" and the
+Log in button had nothing to drive. Both paths are candidates now, and a host with no `DISPLAY`
+launches the browser with `--headless=new --no-sandbox --disable-dev-shm-usage`, which is what a
+systemd unit can actually run.
+
 ## 2.4.19
 
 ### The link dialog's Log in button is never gated on an unresolved probe
