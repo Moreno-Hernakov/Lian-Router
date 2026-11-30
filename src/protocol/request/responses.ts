@@ -72,19 +72,45 @@ export function canonicalToResponsesPayload(
     const checks = entry["pending_safety_checks"];
     return Array.isArray(checks) ? checks : undefined;
   };
-  for (const [parts, role] of [
-    [request.system, "system"],
-    [request.instructions, "developer"],
-  ] as const) {
-    if (!parts?.length) continue;
+  // The Responses wire has exactly one canonical home for system text: the
+  // top-level `instructions` string. Emitting it as a `role: "system"` input
+  // item instead is accepted by the plain OpenAI Responses API, but it breaks
+  // against any gateway that re-forwards the body to a Codex-family backend —
+  // that backend refuses system items outright, and the gateway reports it
+  // mid-stream as `response.failed` with
+  // `bad_response_status_code: System messages are not allowed`, after several
+  // deltas have already reached the client. The downstream client then sees a
+  // truncated stream with no usable finish reason rather than a clean error.
+  // Folding into `instructions` costs nothing (that is where the spec puts it,
+  // and the gateways honour it) and removes the failure mode entirely.
+  const systemText: string[] = [];
+  if (request.system !== undefined) {
+    for (const part of request.system) {
+      if (part.kind === "text" && !isClaudeBillingHeaderText(part.text))
+        systemText.push(part.text);
+    }
+  }
+  if (request.instructions?.length) {
     const content: Array<Record<string, unknown>> = [];
-    for (const part of parts) {
+    for (const part of request.instructions) {
       if (part.kind === "text" && !isClaudeBillingHeaderText(part.text))
         content.push({ type: "input_text", text: part.text });
     }
-    if (content.length) input.push({ type: "message", role, content });
+    if (content.length) input.push({ type: "message", role: "developer", content });
   }
   for (const m of request.messages) {
+    // A system turn inside the history is the same rejected shape as a system
+    // input item, so it folds into `instructions` alongside the request-level
+    // system parts. Only `user` and `developer` turns become input messages.
+    if (m.role === "system") {
+      const folded = m.content
+        .filter((p) => p.kind === "text")
+        .map((p) => (p as { text: string }).text)
+        .join("\n")
+        .trim();
+      if (folded.length > 0) systemText.push(folded);
+      continue;
+    }
     const isAssistant = m.role === "assistant";
     const pending: Array<Record<string, unknown>> = [];
     const flushMessage = (): void => {
@@ -230,6 +256,7 @@ export function canonicalToResponsesPayload(
     input,
     stream: request.stream,
   };
+  if (systemText.length > 0) payload.instructions = systemText.join("\n\n").trim();
   const responsesCacheKey = resolvePromptCacheKey(request);
   if (supportsPromptCaching && responsesCacheKey !== undefined)
     payload.prompt_cache_key = responsesCacheKey;
