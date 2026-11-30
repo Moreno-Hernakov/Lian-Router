@@ -52,6 +52,10 @@ import {
   CreditBalanceCard,
   supportsCreditBalance,
 } from "./provider-detail/CreditBalanceCard";
+import {
+  XingchiBalanceCard,
+  supportsXingchiBalance,
+} from "./provider-detail/XingchiBalanceCard";
 import { AutoClawTokenDialog } from "./provider-detail/AutoClawTokenDialog";
 import { AddModelModal, ModelGrid } from "./provider-detail/Models";
 import { ClaimPlansCard, supportsPlanClaims } from "./provider-detail/ClaimPlansCard";
@@ -552,6 +556,9 @@ export default function ProviderDetail(): ReactNode {
           }))}
         />
       ) : null}
+
+      {/* Xingchi — account balances and the daily check-in snapshot */}
+      {supportsXingchiBalance(id) ? <XingchiBalanceCard providerId={id} /> : null}
 
       {/* Claim plan — per-account campaigns, above the model catalog */}
       {supportsPlanClaims(id) && provider.requiresAccount !== false ? (

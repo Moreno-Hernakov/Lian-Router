@@ -650,6 +650,127 @@ export function useTriggerAutoClawCheckin(accountId: string) {
   });
 }
 
+/** One account's check-in state as the xingchi balance snapshot reports it. */
+export interface XingchiCheckinState {
+  readonly enabled: boolean;
+  readonly claimedToday: boolean;
+  readonly amount: number | null;
+  readonly nextClaimAt: string | null;
+}
+
+/** One xingchi account in the balance snapshot. */
+export interface XingchiAccountBalance {
+  readonly email: string;
+  readonly balance: number | null;
+  readonly frozen: number | null;
+  readonly totalRecharged: number | null;
+  readonly status: string | null;
+  readonly checkin: XingchiCheckinState | null;
+  readonly error: string | null;
+}
+
+/**
+ * The xingchi balance snapshot. The snapshot is written by the quota collector
+ * on a schedule; before the first write the route answers `available: false`
+ * with empty rows rather than a fabricated zero balance.
+ */
+export interface XingchiBalanceResponse {
+  readonly available?: boolean;
+  readonly updatedAt?: string | null;
+  readonly accounts: readonly XingchiAccountBalance[];
+  readonly totalBalance: number;
+  readonly healthy: number;
+  readonly total: number;
+}
+
+export interface XingchiCheckinOutcome {
+  readonly email: string;
+  readonly state: "claimed" | "already" | "disabled" | "failed";
+  readonly amount: number | null;
+  readonly message: string;
+}
+
+export interface XingchiCheckinResponse {
+  readonly ok: boolean;
+  readonly results: readonly XingchiCheckinOutcome[];
+}
+
+/** Reads the cached xingchi balance snapshot. */
+export function useXingchiBalance() {
+  return useQuery({
+    queryKey: queryKeys.quota.xingchiBalance(),
+    queryFn: (context) =>
+      consoleRequest<XingchiBalanceResponse>("/quota/xingchi-balance", {
+        signal: querySignal(context),
+      }),
+    staleTime: 30_000,
+    refetchInterval: 60_000,
+    retry: false,
+  });
+}
+
+/**
+ * Runs the xingchi daily check-in. Omitting `email` walks every account; the
+ * route reports per-account outcomes so one failure does not hide the rest.
+ */
+export function useTriggerXingchiCheckin() {
+  const queryClient = useQueryClient();
+  return useMutation<XingchiCheckinResponse, ApiErrorShape, { email?: string }>({
+    mutationFn: (vars) =>
+      consoleRequest<XingchiCheckinResponse>("/quota/xingchi-checkin", {
+        method: "POST",
+        body: JSON.stringify(vars.email === undefined ? {} : { email: vars.email }),
+      }),
+    onSettled: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.quota.all }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.providers.all }),
+      ]);
+    },
+  });
+}
+
+/** Whether the daily claim runs on its own, and when it last/next runs. */
+export interface XingchiAutoClaimState {
+  readonly enabled: boolean;
+  readonly lastRunAt: string | null;
+  readonly nextRunAt: string | null;
+}
+
+/** Reads the persisted auto-claim toggle plus the scheduler's last/next run. */
+export function useXingchiAutoClaim() {
+  return useQuery({
+    queryKey: queryKeys.quota.xingchiAutoClaim(),
+    queryFn: (context) =>
+      consoleRequest<XingchiAutoClaimState>("/quota/xingchi-auto-claim", {
+        signal: querySignal(context),
+      }),
+    staleTime: 15_000,
+    retry: false,
+  });
+}
+
+/**
+ * Flips the auto-claim toggle. Enabling also fires one claim pass server-side,
+ * so the balance is refetched alongside the toggle state.
+ */
+export function useSetXingchiAutoClaim() {
+  const queryClient = useQueryClient();
+  return useMutation<{ readonly enabled: boolean }, ApiErrorShape, boolean>({
+    mutationFn: (enabled) =>
+      consoleRequest<{ readonly enabled: boolean }>("/quota/xingchi-auto-claim", {
+        method: "POST",
+        body: JSON.stringify({ enabled }),
+      }),
+    onSettled: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.quota.xingchiAutoClaim() }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.quota.xingchiBalance() }),
+      ]);
+    },
+  });
+}
+
 /** One expiry-day bucket of the account's point ledger. */
 export interface AutoClawExpiringBucket {
   readonly expiresOn: string;

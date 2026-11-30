@@ -147,6 +147,8 @@ export const queryKeys = {
       ["console", "quota", "account", accountId, "credits", direction] as const,
     creditsExpiring: (accountId: string) =>
       ["console", "quota", "account", accountId, "credits-expiring"] as const,
+    xingchiBalance: () => ["console", "quota", "xingchi-balance"] as const,
+    xingchiAutoClaim: () => ["console", "quota", "xingchi-auto-claim"] as const,
   },
   studio: {
     sessions: ["console", "studio", "sessions"] as const,

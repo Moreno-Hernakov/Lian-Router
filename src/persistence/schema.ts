@@ -736,6 +736,12 @@ export interface ConsoleSettingsPreferences {
    * it, a forgotten console password would need direct database surgery.
    */
   consolePasswordEnvFingerprint?: string;
+  /**
+   * Whether the daily xingchi check-in runs on its own while the gateway is
+   * up. Absent means off: the operator has not opted in, and an unrequested
+   * morning claim would be a surprise, not a convenience.
+   */
+  xingchiAutoClaim?: boolean;
 }
 
 export const consoleSettings = pgTable("console_settings", {
