@@ -141,6 +141,24 @@ describe("xingchi balance card", () => {
     expect(markup).toContain("Total balance $50.00");
   });
 
+  test("a dead session reads as 'session expired — re-import', not 'unavailable'", () => {
+    const markup = renderWithBalance({
+      ...MIXED,
+      updatedAt: "2026-12-01T00:00:00.000Z",
+      accounts: [
+        {
+          ...MIXED.accounts[0]!,
+          authState: "needs_login",
+        },
+      ],
+      total: 1,
+    });
+    expect(markup).toContain("session expired — re-import");
+    expect(markup).not.toContain("check-in state unavailable");
+    // The live read timestamp reaches the footer; it must not say "never".
+    expect(markup).not.toContain("Updated never");
+  });
+
   test("an API-key row offers a Link session action", () => {
     const markup = renderWithBalance(API_KEY_ONLY);
     expect(markup).toContain("Link session");

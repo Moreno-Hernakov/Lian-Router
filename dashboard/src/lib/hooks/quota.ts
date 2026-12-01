@@ -662,6 +662,15 @@ export interface XingchiCheckinState {
 export type XingchiAccountAuth = "session" | "api_key_only" | "unlinked";
 
 /**
+ * Whether the row's stored session can still reach the vendor.
+ *
+ * `needs_login` means the access token expired with no refresh token behind it
+ * — the row and its balance are real, but check-in and stats are dark until the
+ * operator re-imports a session. Absent means no live verdict was taken.
+ */
+export type XingchiAuthState = "ok" | "needs_login";
+
+/**
  * One xingchi account row.
  *
  * The console merges the provider-account table (what the Accounts card shows)
@@ -679,6 +688,7 @@ export interface XingchiAccountBalance {
   readonly status: string | null;
   readonly checkin: XingchiCheckinState | null;
   readonly error: string | null;
+  readonly authState?: XingchiAuthState;
 }
 
 /**
@@ -696,6 +706,7 @@ export interface XingchiUnboundSession {
   readonly status: string | null;
   readonly checkin: XingchiCheckinState | null;
   readonly error: string | null;
+  readonly authState?: XingchiAuthState;
 }
 
 /**

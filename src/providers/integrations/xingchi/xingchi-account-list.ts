@@ -29,6 +29,16 @@ import type { XingchiBalanceSnapshotAccount } from "./xingchi-balance-snapshot";
 
 export type XingchiAccountAuth = "session" | "api_key_only" | "unlinked";
 
+/**
+ * Whether the row's stored session can still talk to the vendor.
+ *
+ * `needs_login` is the honest answer for an access token that has expired with
+ * no refresh token behind it: the row exists, the balance is readable history,
+ * but no dashboard read will work until the operator re-imports a session.
+ * Absent means "no live verdict yet" — the snapshot and the timer still own it.
+ */
+export type XingchiAuthState = "ok" | "needs_login";
+
 /** The provider-account fields this merge needs; kept narrow for tests. */
 export interface XingchiStoredAccount {
   readonly id: string;
@@ -50,6 +60,7 @@ export interface XingchiBalanceAccount {
   readonly status: string | null;
   readonly checkin: XingchiBalanceSnapshotAccount["checkin"];
   readonly error: string | null;
+  readonly authState?: XingchiAuthState;
 }
 
 /** A vendor session with no provider row claiming it. Collapsed by default. */
@@ -61,6 +72,7 @@ export interface XingchiUnboundSession {
   readonly status: string | null;
   readonly checkin: XingchiBalanceSnapshotAccount["checkin"];
   readonly error: string | null;
+  readonly authState?: XingchiAuthState;
 }
 
 export interface XingchiBalanceMerge {
