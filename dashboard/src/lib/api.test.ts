@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, test } from "bun:test";
 
-import { consoleRequest, fetchSessionUser } from "./api";
+import {
+  consoleRequest,
+  fetchSessionUser,
+  setSessionTransitionListener,
+  type ApiErrorShape,
+} from "./api";
 import { jsonResponse } from "./test-helpers";
 
 const originalFetch = globalThis.fetch;
@@ -109,5 +114,60 @@ describe("fetchSessionUser", () => {
     installMockFetch(async () => jsonResponse({ status: "unauthenticated" }));
 
     await expect(fetchSessionUser()).resolves.toBeNull();
+  });
+});
+
+describe("vendor auth failures", () => {
+  test("a bad vendor password keeps the dialog error and leaves the console session alone", async () => {
+    const transitions: string[] = [];
+    setSessionTransitionListener((kind) => transitions.push(kind));
+    try {
+      installMockFetch(async () =>
+        jsonResponse({ error: "bad email or password", code: "bad_credentials" }, 400),
+      );
+      const failure = (await consoleRequest("/quota/xingchi-account-link", {
+        method: "POST",
+        body: JSON.stringify({ providerAccountId: "acct-1", email: "ops@example.com", password: "nope" }),
+      }).catch((error: unknown) => error)) as ApiErrorShape;
+
+      // A 401 here used to read as console-session expiry and bounced the
+      // operator to the login screen on a vendor typo.
+      expect(transitions).toEqual([]);
+      expect(failure.status).toBe(400);
+      expect(failure.code).toBe("bad_credentials");
+      expect(failure.message).toBe("bad email or password");
+    } finally {
+      setSessionTransitionListener(undefined);
+    }
+  });
+
+  test("a needs_login stats answer stays on the page as a row state", async () => {
+    const transitions: string[] = [];
+    setSessionTransitionListener((kind) => transitions.push(kind));
+    try {
+      installMockFetch(async () =>
+        jsonResponse({ error: "xingchi session expired — re-import the account", code: "needs_login" }, 400),
+      );
+      const failure = (await consoleRequest(
+        "/quota/xingchi-account-stats?email=ops%40example.com",
+      ).catch((error: unknown) => error)) as ApiErrorShape;
+
+      expect(transitions).toEqual([]);
+      expect(failure.code).toBe("needs_login");
+    } finally {
+      setSessionTransitionListener(undefined);
+    }
+  });
+
+  test("a genuine console 401 still expires the session", async () => {
+    const transitions: string[] = [];
+    setSessionTransitionListener((kind) => transitions.push(kind));
+    try {
+      installMockFetch(async () => jsonResponse({ error: "Authentication required" }, 401));
+      await consoleRequest("/quota/overview").catch(() => undefined);
+      expect(transitions).toEqual(["expired"]);
+    } finally {
+      setSessionTransitionListener(undefined);
+    }
   });
 });

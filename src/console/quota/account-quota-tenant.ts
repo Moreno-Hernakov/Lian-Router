@@ -55,7 +55,6 @@ import {
   readProfile as readXingchiProfile,
   refreshAccount as refreshXingchiAccount,
   refreshAllAccounts as refreshXingchiAccounts,
-  type XingchiClaimResult,
 } from "../../providers/integrations/xingchi/xingchi-session";
 import { readXingchiAccountStats } from "../../providers/integrations/xingchi/xingchi-stats";
 import {
@@ -63,6 +62,7 @@ import {
   recordXingchiLiveRead,
 } from "../../providers/integrations/xingchi/xingchi-balance-snapshot";
 import { mergeXingchiAccounts } from "../../providers/integrations/xingchi/xingchi-account-list";
+import { runXingchiCheckinPass } from "./xingchi-checkin-pass";
 import {
   createXingchiLiveHydrator,
   type XingchiSessionToken,
@@ -510,13 +510,18 @@ export function registerAccountQuotaTenantRoutes(
         if ("password" in body) {
           const result = await loginXingchiPassword(body.email, body.password);
           if (!result.ok) {
+            // Every failure here is about the vendor credential or the local
+            // browser, never about the console session. A 401 would be read as
+            // "dashboard session expired" and bounce the operator to the login
+            // page on a typo — the same trap the provider routes avoid by
+            // answering 4xx/5xx with a typed code.
             set.status =
               result.code === "browser_unavailable"
                 ? 503
-                : result.code === "bad_credentials"
-                  ? 401
-                  : result.code === "timeout"
-                    ? 504
+                : result.code === "timeout"
+                  ? 504
+                  : result.code === "bad_credentials"
+                    ? 400
                     : 502;
             return { error: result.error, code: result.code };
           }
@@ -530,8 +535,9 @@ export function registerAccountQuotaTenantRoutes(
           }
           const result = await validateXingchiAccessToken(body.accessToken, body.refreshToken ?? null);
           if (!result.ok) {
-            set.status =
-              result.code === "invalid_token" || result.code === "token_expired" ? 400 : 401;
+            // A rejected paste is invalid input (400), not a dead console
+            // session: the operator fixes it by pasting another token.
+            set.status = 400;
             return { error: result.error, code: result.code };
           }
           linked = result.session;
@@ -590,7 +596,10 @@ export function registerAccountQuotaTenantRoutes(
           return { error: `xingchi account ${email} not found`, code: "not_found" };
         }
         if (outcome.access === null) {
-          set.status = 401;
+          // A dead vendor session is a row state the operator repairs, not an
+          // expired console session. 400 keeps the stats dialog open with its
+          // `needs_login` message instead of redirecting to the login screen.
+          set.status = 400;
           return {
             error: outcome.error ?? "xingchi session expired — re-import the account",
             code: "needs_login",
@@ -598,7 +607,7 @@ export function registerAccountQuotaTenantRoutes(
         }
         const result = await readXingchiAccountStats(outcome.email, outcome.access);
         if (!result.ok) {
-          set.status = result.code === "needs_login" ? 401 : 502;
+          set.status = result.code === "needs_login" ? 400 : 502;
           return { error: result.error, code: result.code };
         }
         return result.stats;
@@ -633,17 +642,9 @@ export function registerAccountQuotaTenantRoutes(
           set.status = 404;
           return { error: `xingchi account ${requestedEmail} not found`, code: "not_found" };
         }
-        const results: XingchiClaimResult[] = [];
-        for (const outcome of matching) {
-          if (outcome.access === null) continue;
-          results.push(await claimXingchiCheckin(outcome.email, outcome.access));
-        }
-        return {
-          ok: results.every(
-            (result) => result.state === "claimed" || result.state === "already",
-          ),
-          results,
-        };
+        // A rotation that failed is a result, not an absence: skipping it made
+        // an all-dead pass answer `ok: true` over an empty list.
+        return runXingchiCheckinPass(matching, claimXingchiCheckin);
       },
     )
     .get("/quota/xingchi-auto-claim", async ({ request }) => {
