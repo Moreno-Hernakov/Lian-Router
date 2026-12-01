@@ -4,7 +4,7 @@
  * Network probes and `/v1/models` discovery stay separate from the Drizzle
  * catalog repository while sharing the provider catalog contract.
  */
-import { and, eq, isNull, ne, or, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import type { LianRouterDatabase } from "../../persistence/postgres";
 import { models, providerAccounts, providers } from "../../persistence/schema";
 import type { CanonicalEvent, CanonicalRequest, WireFamily } from "../../transport/canonical-model";
@@ -23,6 +23,10 @@ import {
 } from "./discovery-types";
 import type { ProbeDispatchFn, ProbeDispatchOutcome } from "./probe-dispatch";
 import { modelsDevCatalog } from "./models-dev-catalog";
+import {
+  parseAccountModelCatalog,
+  type AccountModelCatalogEntry,
+} from "./account-catalog";
 import { fetchOpenAICompatibleModels } from "./openai-model-discovery";
 import {
   applyDiscoveredWire,
@@ -36,6 +40,7 @@ import {
   extractSample,
   hasMeaningfulOutput,
   loadProbePreferences,
+  loadAccountSystemPrompt,
   recordProbeHealth,
   resolveProbeAdapter,
   resolveProbeTarget,
@@ -62,8 +67,8 @@ import {
 } from "../operations/byok-wire-profile";
 import { resolveCustomCliHeaders } from "../operations/custom-cli-headers";
 import { resolveCredentialForAccount } from "../operations/provider-credential-service";
-import { decryptCredentialToString } from "../../security/crypto";
 import { GatewayError } from "../../transport/gateway-error";
+import { withProviderSystemPrompt } from "../../transport/dispatch/provider-system-prompt";
 import { classifyUpstreamFailure, isEgressScopedProvider } from "../../transport/failure-policy";
 import { shouldCooldownPool, isPoolConnectFailure } from "../../transport/dispatch/retry-policy";
 import { flagPoolCooldown } from "../../network/pool-health";
@@ -106,6 +111,23 @@ const PROBE_ACCOUNT_CONCURRENCY = 8;
  * same retry spend.
  */
 const MAX_PROBE_EGRESS_FAILOVERS = 2;
+
+/** One `(model, route)` pair a credential answered for, before catalog shaping. */
+interface AccountCatalogPair {
+  readonly modelId: string;
+  readonly endpointPath: string;
+  readonly wireFamily: WireFamily;
+}
+
+/** Everything needed to persist one credential's discovery answer. */
+interface DiscoveryPlan {
+  readonly discovered: readonly ModelDefinition[];
+  readonly resolve: (modelId: string) => DiscoveredModelWire;
+  readonly endpointOverrides: Partial<Record<WireFamily, string>> | undefined;
+  readonly baseUrl: string | undefined;
+  readonly supportedWireFamilies: readonly WireFamily[] | undefined;
+  readonly replaceMode: boolean;
+}
 
 export interface ProbeOutboundBinding {
   readonly fetch: ValidatedOutboundFetch;
@@ -356,6 +378,12 @@ export class ProviderProbingService {
       sourceSurface,
       wireFamily,
     });
+    // The probe must carry the same account prompt live dispatch stamps, or a
+    // group gated on a client fingerprint answers 403 to the probe only.
+    const accountPrompt = account.accountId
+      ? await loadAccountSystemPrompt(this.db, account.accountId)
+      : undefined;
+    const probeRequest = withProviderSystemPrompt(canonicalRequest, accountPrompt);
     const credential = account.accountId
       ? await resolveCredentialForAccount(this.db, providerId, account.accountId)
       : { provider_id: parseProviderId(providerId), credential_kind: "none" as const };
@@ -366,7 +394,7 @@ export class ProviderProbingService {
         providerId,
         modelId,
         tenantId,
-        canonicalRequest,
+        canonicalRequest: probeRequest,
         credential,
         adapter,
         deadlineMs: Date.now() + probeBudgetMs,
@@ -667,6 +695,12 @@ export class ProviderProbingService {
     for (const attemptAccountId of attemptAccounts) {
       accountId = attemptAccountId;
       dispatchError = undefined;
+      // Prompt is per credential, and a failover attempt can land on a
+      // different account: build it inside the loop, never before it.
+      const attemptPrompt = attemptAccountId
+        ? await loadAccountSystemPrompt(this.db, attemptAccountId)
+        : undefined;
+      const attemptRequest = withProviderSystemPrompt(canonicalRequest, attemptPrompt);
       // A probe must answer the same question live traffic asks: "does this
       // model return a response inside the upstream contract?" A reasoning
       // model can spend longer than any small fixed budget before its first
@@ -687,7 +721,7 @@ export class ProviderProbingService {
         events.length = 0;
         ttfbMs = undefined;
         dispatchError = undefined;
-        capturedRequest = canonicalRequest;
+        capturedRequest = attemptRequest;
         // Each attempt gets its own signal: the streamed retry below used to
         // inherit a signal and deadline already consumed by the first attempt,
         // so a slow-but-working model failed the retry before it could answer.
@@ -725,7 +759,7 @@ export class ProviderProbingService {
             }
           };
           try {
-            await dispatchProbe(canonicalRequest);
+            await dispatchProbe(attemptRequest);
             if (!hasMeaningfulOutput(events)) throw new Error("probe response content empty");
           } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
@@ -739,7 +773,7 @@ export class ProviderProbingService {
             ttfbMs = undefined;
             probeSignal = AbortSignal.timeout(probeBudgetMs);
             await dispatchProbe({
-              ...canonicalRequest,
+              ...attemptRequest,
               stream: true,
               generation_controls: {
                 ...canonicalRequest.generation_controls,
@@ -985,123 +1019,345 @@ export class ProviderProbingService {
     }
   }
 
+  /**
+   * Fetches `/models` for every usable account of a provider and unions the
+   * result into the provider-level catalog.
+   *
+   * Per account, not per provider: one vendor login may hold several keys,
+   * each belonging to a group that serves a different model set. Each key's
+   * answer is recorded on its own row (`provider_accounts.model_catalog`) and
+   * the union still drives `models` / `/v1/models`, so the public contract is
+   * unchanged while routing can tell which key may serve which model.
+   *
+   * A failing account does not abort the pass: its catalog is left as it was
+   * (an unreadable answer proves nothing) and the remaining accounts still
+   * sync. The first error is rethrown only when no account succeeded at all,
+   * which preserves the single-account behavior operators already depend on.
+   */
   async syncModels(tenantId: string, providerId: string): Promise<{ synced: number }> {
     const outbound = asOutboundBinding(await this.outboundFetchFor(tenantId, providerId));
     try {
       const discoveryFetch = asFetchLike(outbound.fetch);
-      const resolver = await this.providerRegistry.resolveModelDiscovery(providerId);
-      if (resolver) {
-        const requiresCredential = this.providerRegistry.modelDiscoveryRequiresCredential(providerId);
-        const secret = requiresCredential
-          ? await this.usableAccountSecret(tenantId, providerId)
-          : "";
-        if (requiresCredential && secret === undefined) {
-          throw new GatewayError(
-            "invalid_request",
-            409,
-            `Model sync needs a usable (active, non-cooldown) ${providerId} account first`,
-          );
-        }
-        const providerRow = await this.loadProviderWireRow(providerId);
-        const effectiveBaseUrl = providerRow?.baseUrl ?? providerBaseUrl(providerId) ?? "";
-        let discovered: readonly ModelDefinition[] | null;
+      const requiresCredential = await this.discoveryNeedsCredential(providerId);
+      const accounts = requiresCredential ? await this.usableAccounts(tenantId, providerId) : [];
+      if (requiresCredential && accounts.length === 0) {
+        throw new GatewayError(
+          "invalid_request",
+          409,
+          `Model sync needs a usable (active, non-cooldown) ${providerId} account first`,
+        );
+      }
+      // A credential-less provider (OpenCode Free) has no account to answer
+      // for, so it runs once with an empty credential, exactly as before.
+      const targets: Array<{ readonly id: string | null; readonly secret: string }> =
+        accounts.length > 0
+          ? await Promise.all(
+              accounts.map(async (account) => ({
+                id: account.id,
+                secret: await this.accountSecret(providerId, account.id),
+              })),
+            )
+          : [{ id: null, secret: "" }];
+      let synced = 0;
+      let anyCatalog = false;
+      let firstError: unknown;
+      for (const target of targets) {
         try {
-          discovered = await resolver({
-            baseUrl: effectiveBaseUrl,
-            credential: secret ?? "",
-            ...(discoveryFetch ? { fetcher: discoveryFetch } : {}),
-          });
-        } catch (error) {
-          throw new GatewayError(
-            "transport_unavailable",
-            502,
-            `Model discovery failed for ${providerId}: ${error instanceof Error ? error.message : "unknown error"}`,
-          );
-        }
-        if (!discovered) {
-          throw new GatewayError(
-            "transport_unavailable",
-            502,
-            `Model discovery failed for ${providerId}: endpoint returned no usable models`,
-          );
-        }
-        if (discovered.length === 0) {
-          if (this.providerRegistry.modelDiscoveryMode(providerId) === "replace") {
-            throw new GatewayError(
-              "transport_unavailable",
-              502,
-              `Model discovery failed for ${providerId}: endpoint returned no usable models`,
-            );
+          const plan = await this.discoverModelsPlan(providerId, target.secret, discoveryFetch);
+          if (plan === undefined) continue;
+          if (plan.discovered.length === 0) {
+            if (plan.replaceMode) {
+              throw new GatewayError(
+                "transport_unavailable",
+                502,
+                `Model discovery failed for ${providerId}: endpoint returned no usable models`,
+              );
+            }
+            // A successful empty answer is a fact: this key serves nothing.
+            if (target.id !== null) await this.writeAccountCatalog(target.id, []);
+            anyCatalog = true;
+            continue;
           }
-          return { synced: 0 };
+          const result = await this.persistDiscoveredModels(
+            providerId,
+            plan.discovered,
+            plan.resolve,
+            plan.endpointOverrides,
+            plan.baseUrl,
+            plan.supportedWireFamilies,
+            plan.replaceMode,
+            // With no account to record a catalog, the run's own pair list is
+            // the only truth available, so replacement providers must prune
+            // here. Account-based runs defer pruning to the union below.
+            target.id === null ? plan.replaceMode : false,
+          );
+          synced += result.synced;
+          if (target.id !== null) {
+            await this.writeAccountCatalog(target.id, result.pairs);
+            anyCatalog = true;
+          }
+        } catch (error) {
+          firstError ??= error;
         }
-        const ctx = wireContextFrom(providerRow);
-        return this.persistDiscoveredModels(
+      }
+      if (anyCatalog) {
+        await this.pruneOrphanedModels(
           providerId,
-          discovered,
-          (modelId) => resolveDiscoveredWire(modelId, ctx, undefined, this.defaultEndpoints),
-          ctx.endpointPathsByWireFamily,
-          effectiveBaseUrl,
-          undefined,
           this.providerRegistry.modelDiscoveryMode(providerId) === "replace",
         );
       }
-
-      const providerRow = await this.loadProviderWireRow(providerId);
-      if (providerRow?.baseUrl) {
-        const secret = await this.usableAccountSecret(tenantId, providerId);
-        if (secret) {
-          // An Anthropic-compatible root reads `x-api-key`, not bearer auth,
-          // and a bare host needs its `/v1` segment before `/models` joins on.
-          // Both are derived from the same wire profile dispatch uses, so
-          // auto-fetch behaves identically for either flavor of custom provider.
-          const wireProfile = resolveByokWireProfile(
-            providerRow.wireFamilyDefault,
-            providerRow.compatibilityProfile as CompatibilityProfile | null,
-          );
-          const modelsBaseUrl = modelDiscoveryBaseUrl(providerRow.baseUrl);
-          let discovered: readonly ModelDefinition[] | null;
-          try {
-            discovered = await fetchOpenAICompatibleModels({
-              baseUrl: modelsBaseUrl,
-              providerId,
-              headers: {
-                ...authHeaders(
-                  wireProfile.authHeaderShape,
-                  new TextEncoder().encode(secret),
-                  "api_key",
-                ),
-              },
-              ...(discoveryFetch ? { fetcher: discoveryFetch as typeof fetch } : {}),
-            });
-          } catch (error) {
-            throw new GatewayError(
+      if (firstError !== undefined && synced === 0 && !anyCatalog) {
+        throw firstError instanceof GatewayError
+          ? firstError
+          : new GatewayError(
               "transport_unavailable",
               502,
-              `Model discovery failed for ${providerId}: ${error instanceof Error ? error.message : "unknown error"}`,
+              `Model discovery failed for ${providerId}: ${firstError instanceof Error ? firstError.message : "unknown error"}`,
             );
-          }
-          if (discovered && discovered.length > 0) {
-            const ctx = wireContextFrom(providerRow);
-            return this.persistDiscoveredModels(
-              providerId,
-              discovered,
-              (modelId) => resolveDiscoveredWire(modelId, ctx, undefined, this.defaultEndpoints),
-              ctx.endpointPathsByWireFamily,
-              providerRow.baseUrl ?? undefined,
-              // The generic `/models` fetch guesses a wire from the model id;
-              // the row's own profile is what the adapter will enforce, so it
-              // decides which guess is admissible.
-              wireProfile.supportedWireFamilies,
-            );
-          }
-        }
       }
-
-      return { synced: 0 };
+      return { synced };
     } finally {
       outbound.release?.();
     }
+  }
+
+  /**
+   * Syncs one account's key only.
+   *
+   * This is the operation the console exposes per account row: it records the
+   * model set this credential answers for and leaves every sibling account's
+   * catalog untouched, so keys that belong to different vendor groups can be
+   * kept honest one at a time.
+   */
+  async syncAccountModels(
+    tenantId: string,
+    providerId: string,
+    accountId: string,
+  ): Promise<{ synced: number }> {
+    const owned = await this.db
+      .select({ id: providerAccounts.id })
+      .from(providerAccounts)
+      .where(
+        and(
+          eq(providerAccounts.id, accountId),
+          eq(providerAccounts.providerId, providerId),
+          or(isNull(providerAccounts.tenantId), eq(providerAccounts.tenantId, tenantId)),
+        ),
+      )
+      .limit(1);
+    if (owned.length === 0) {
+      throw new GatewayError("invalid_request", 404, `provider account ${accountId} not found`);
+    }
+    const outbound = asOutboundBinding(await this.outboundFetchFor(tenantId, providerId));
+    try {
+      const discoveryFetch = asFetchLike(outbound.fetch);
+      const secret = await this.accountSecret(providerId, accountId);
+      const plan = await this.discoverModelsPlan(providerId, secret, discoveryFetch);
+      if (plan === undefined) {
+        throw new GatewayError(
+          "transport_unavailable",
+          502,
+          `Model discovery is not configured for ${providerId}`,
+        );
+      }
+      if (plan.discovered.length === 0 && plan.replaceMode) {
+        throw new GatewayError(
+          "transport_unavailable",
+          502,
+          `Model discovery failed for ${providerId}: endpoint returned no usable models`,
+        );
+      }
+      const result = await this.persistDiscoveredModels(
+        providerId,
+        plan.discovered,
+        plan.resolve,
+        plan.endpointOverrides,
+        plan.baseUrl,
+        plan.supportedWireFamilies,
+        plan.replaceMode,
+        false,
+      );
+      await this.writeAccountCatalog(accountId, result.pairs);
+      await this.pruneOrphanedModels(
+        providerId,
+        this.providerRegistry.modelDiscoveryMode(providerId) === "replace",
+      );
+      return { synced: result.synced };
+    } finally {
+      outbound.release?.();
+    }
+  }
+
+  /** Whether the provider's roster requires a credential (registry flag, or a BYOK base URL). */
+  private async discoveryNeedsCredential(providerId: string): Promise<boolean> {
+    if (await this.providerRegistry.resolveModelDiscovery(providerId)) {
+      return this.providerRegistry.modelDiscoveryRequiresCredential(providerId);
+    }
+    const row = await this.loadProviderWireRow(providerId);
+    return row?.baseUrl !== undefined;
+  }
+
+  /** Tenant-visible, enabled, non-cooling accounts, tenant-owned first. */
+  private async usableAccounts(
+    tenantId: string,
+    providerId: string,
+  ): Promise<ReadonlyArray<{ readonly id: string }>> {
+    const rows = await this.db
+      .select({ id: providerAccounts.id, tenantId: providerAccounts.tenantId, status: providerAccounts.status, cooldownUntil: providerAccounts.cooldownUntil })
+      .from(providerAccounts)
+      .where(
+        and(
+          eq(providerAccounts.providerId, providerId),
+          or(isNull(providerAccounts.tenantId), eq(providerAccounts.tenantId, tenantId)),
+        ),
+      );
+    const now = Date.now();
+    return rows
+      .filter(
+        (row) =>
+          row.status !== "disabled" &&
+          (row.cooldownUntil === null || row.cooldownUntil.getTime() <= now),
+      )
+      .sort((left, right) => Number(right.tenantId !== null) - Number(left.tenantId !== null))
+      .map((row) => ({ id: row.id }));
+  }
+
+  /** One account's decrypted credential, through the refresh-aware resolver. */
+  private async accountSecret(providerId: string, accountId: string): Promise<string> {
+    // The row's own provider id, not the caller's: a stale id passed through a
+    // route would make the resolver reject a credential that is perfectly valid
+    // for the row it belongs to.
+    const rows = await this.db
+      .select({ providerId: providerAccounts.providerId })
+      .from(providerAccounts)
+      .where(eq(providerAccounts.id, accountId))
+      .limit(1);
+    const providerForCredential = rows[0]?.providerId ?? providerId;
+    const secret = await resolveCredentialForAccount(this.db, providerForCredential, accountId);
+    return secret.secret ? new TextDecoder().decode(secret.secret) : "";
+  }
+
+  /**
+   * Discovers the model set for one credential and describes how to persist
+   * it. Registry-provided rosters and BYOK `/models` differ only here, so the
+   * two sync entry points share one plan instead of duplicating the branches.
+   */
+  private async discoverModelsPlan(
+    providerId: string,
+    secret: string,
+    discoveryFetch: FetchLike | undefined,
+  ): Promise<DiscoveryPlan | undefined> {
+    const replaceMode = this.providerRegistry.modelDiscoveryMode(providerId) === "replace";
+    const providerRow = await this.loadProviderWireRow(providerId);
+    const resolver = await this.providerRegistry.resolveModelDiscovery(providerId);
+    if (resolver) {
+      const requiresCredential = this.providerRegistry.modelDiscoveryRequiresCredential(providerId);
+      const effectiveBaseUrl = providerRow?.baseUrl ?? providerBaseUrl(providerId) ?? "";
+      let discovered: readonly ModelDefinition[] | null;
+      try {
+        discovered = await resolver({
+          baseUrl: effectiveBaseUrl,
+          credential: requiresCredential ? secret : "",
+          ...(discoveryFetch ? { fetcher: discoveryFetch } : {}),
+        });
+      } catch (error) {
+        throw new GatewayError(
+          "transport_unavailable",
+          502,
+          `Model discovery failed for ${providerId}: ${error instanceof Error ? error.message : "unknown error"}`,
+        );
+      }
+      if (!discovered) {
+        throw new GatewayError(
+          "transport_unavailable",
+          502,
+          `Model discovery failed for ${providerId}: endpoint returned no usable models`,
+        );
+      }
+      const ctx = wireContextFrom(providerRow);
+      return {
+        discovered,
+        resolve: (modelId) => resolveDiscoveredWire(modelId, ctx, undefined, this.defaultEndpoints),
+        endpointOverrides: ctx.endpointPathsByWireFamily,
+        baseUrl: effectiveBaseUrl,
+        supportedWireFamilies: undefined,
+        replaceMode,
+      };
+    }
+    if (!providerRow?.baseUrl) return undefined;
+    // An Anthropic-compatible root reads `x-api-key`, not bearer auth, and a
+    // bare host needs its `/v1` segment before `/models` joins on. Both are
+    // derived from the same wire profile dispatch uses, so auto-fetch behaves
+    // identically for either flavor of custom provider.
+    const wireProfile = resolveByokWireProfile(
+      providerRow.wireFamilyDefault,
+      providerRow.compatibilityProfile as CompatibilityProfile | null,
+    );
+    const modelsBaseUrl = modelDiscoveryBaseUrl(providerRow.baseUrl);
+    let discovered: readonly ModelDefinition[] | null;
+    try {
+      discovered = await fetchOpenAICompatibleModels({
+        baseUrl: modelsBaseUrl,
+        providerId,
+        headers: {
+          ...authHeaders(
+            wireProfile.authHeaderShape,
+            new TextEncoder().encode(secret),
+            "api_key",
+          ),
+        },
+        ...(discoveryFetch ? { fetcher: discoveryFetch as typeof fetch } : {}),
+      });
+    } catch (error) {
+      throw new GatewayError(
+        "transport_unavailable",
+        502,
+        `Model discovery failed for ${providerId}: ${error instanceof Error ? error.message : "unknown error"}`,
+      );
+    }
+    if (!discovered) {
+      throw new GatewayError(
+        "transport_unavailable",
+        502,
+        `Model discovery failed for ${providerId}: endpoint returned no usable models`,
+      );
+    }
+    const ctx = wireContextFrom(providerRow);
+    return {
+      discovered,
+      resolve: (modelId) => resolveDiscoveredWire(modelId, ctx, undefined, this.defaultEndpoints),
+      endpointOverrides: ctx.endpointPathsByWireFamily,
+      baseUrl: providerRow.baseUrl ?? undefined,
+      // The generic `/models` fetch guesses a wire from the model id; the
+      // row's own profile is what the adapter will enforce, so it decides
+      // which guess is admissible.
+      supportedWireFamilies: wireProfile.supportedWireFamilies,
+      replaceMode,
+    };
+  }
+
+  /** Persists one account's own model slice; the routing gate reads this. */
+  private async writeAccountCatalog(
+    accountId: string,
+    pairs: readonly AccountCatalogPair[],
+  ): Promise<void> {
+    const syncedAt = new Date().toISOString();
+    const catalog: AccountModelCatalogEntry[] = [];
+    const seen = new Set<string>();
+    for (const pair of pairs) {
+      if (seen.has(pair.modelId)) continue;
+      seen.add(pair.modelId);
+      catalog.push({
+        modelId: pair.modelId,
+        endpointPath: pair.endpointPath,
+        wireFamily: pair.wireFamily,
+        syncedAt,
+      });
+    }
+    await this.db
+      .update(providerAccounts)
+      .set({ modelCatalog: catalog })
+      .where(eq(providerAccounts.id, accountId));
   }
 
   private async persistDiscoveredModels(
@@ -1112,7 +1368,11 @@ export class ProviderProbingService {
     baseUrl?: string,
     supportedWireFamilies?: readonly WireFamily[],
     replaceMode = false,
-  ): Promise<{ synced: number }> {
+    // Pruning is skipped when several accounts are synced in one pass: the
+    // union of every catalog decides what is orphaned, and that decision is
+    // made once by `pruneOrphanedModels`, not once per account.
+    prune = replaceMode,
+  ): Promise<{ synced: number; pairs: AccountCatalogPair[] }> {
     // Static definitions are the injected bundled catalog; the probing service
     // and the console store are both handed the same startup-built map.
     const staticDefinitions: readonly ModelDefinition[] =
@@ -1134,7 +1394,7 @@ export class ProviderProbingService {
     // lands on a *new* row and would leave the old one behind as a dead route.
     // Collect this run's pairs and drop the provider's superseded discovered
     // rows for the same ids afterwards.
-    const resolvedPairs: Array<{ modelId: string; endpointPath: string }> = [];
+    const resolvedPairs: AccountCatalogPair[] = [];
     const rows: Array<typeof models.$inferInsert> = [];
     // `(modelId, endpointPath)` is the row identity and the upsert's conflict
     // target, so a listing that repeats a pair (the bespoke discoveries return
@@ -1144,8 +1404,6 @@ export class ProviderProbingService {
     const seenPairs = new Set<string>();
     for (const item of discoveredModels) {
       const modelId = typeof item === "string" ? item : item.modelId;
-      if (builtinIds.has(modelId)) continue;
-      if (manualIds.has(modelId)) continue;
       const resolved = resolve(modelId);
       const discDef = typeof item === "string" ? undefined : item;
       const { wireFamily, endpointPath } = applyDiscoveredWire({
@@ -1159,7 +1417,15 @@ export class ProviderProbingService {
         ...(supportedWireFamilies !== undefined ? { supportedWireFamilies } : {}),
         ...(baseUrl !== undefined ? { baseUrl } : {}),
       });
-      resolvedPairs.push({ modelId, endpointPath });
+      // Every id the account answered for lands in the catalog, including the
+      // ones the `models` table already owns as builtin/manual rows: the
+      // catalog answers "can this key serve it", which is independent of which
+      // row describes it.
+      resolvedPairs.push({ modelId, endpointPath, wireFamily });
+      // The catalog is recorded before the builtin/manual skip so a key that
+      // serves a bundled model still proves it.
+      if (builtinIds.has(modelId)) continue;
+      if (manualIds.has(modelId)) continue;
       const pairKey = `${modelId}\u0000${endpointPath}`;
       if (seenPairs.has(pairKey)) continue;
       seenPairs.add(pairKey);
@@ -1210,7 +1476,7 @@ export class ProviderProbingService {
             ...(replaceMode ? { setWhere: ne(models.source, "manual") } : {}),
           });
       }
-      if (replaceMode) {
+      if (replaceMode && prune) {
         const autoSource = or(eq(models.source, "builtin"), eq(models.source, "discovered"));
         const keepLivePairs = resolvedPairs.length === 0
           ? undefined
@@ -1225,7 +1491,7 @@ export class ProviderProbingService {
         ));
         return;
       }
-      if (resolvedPairs.length === 0) return;
+      if (!prune || resolvedPairs.length === 0) return;
       const pairs = resolvedPairs.map((pair) => sql`(${pair.modelId}, ${pair.endpointPath})`);
       const ids = resolvedPairs.map((pair) => pair.modelId);
       await db.delete(models).where(and(
@@ -1237,32 +1503,46 @@ export class ProviderProbingService {
     };
     if (replaceMode) await this.db.transaction((tx) => persist(tx));
     else await persist(this.db);
-    return { synced: rows.length };
+    return { synced: rows.length, pairs: resolvedPairs };
   }
 
-  private async usableAccountSecret(
-    tenantId: string,
+  /**
+   * Deletes auto rows no account lists any more.
+   *
+   * Runs only once at least one account carries a catalog; a provider whose
+   * accounts have never been synced keeps its existing provider-level rows
+   * untouched (empty catalog = "unknown", not "serves nothing").
+   */
+  private async pruneOrphanedModels(
     providerId: string,
-  ): Promise<string | undefined> {
-    const rows = await this.db
-      .select()
+    includeBuiltin: boolean,
+  ): Promise<void> {
+    const accountRows = await this.db
+      .select({ catalog: providerAccounts.modelCatalog })
       .from(providerAccounts)
-      .where(
-        and(
-          eq(providerAccounts.providerId, providerId),
-          or(isNull(providerAccounts.tenantId), eq(providerAccounts.tenantId, tenantId)),
-        ),
-      );
-    const now = Date.now();
-    const usable = rows
-      .filter(
-        (row) =>
-          row.status !== "disabled" &&
-          (row.cooldownUntil === null || row.cooldownUntil.getTime() <= now),
-      )
-      .sort((left, right) => Number(right.tenantId !== null) - Number(left.tenantId !== null))[0];
-    if (!usable?.credentialCiphertext) return undefined;
-    return decryptCredentialToString(usable.credentialCiphertext);
+      .where(eq(providerAccounts.providerId, providerId));
+    const keep = new Set<string>();
+    let anyCatalog = false;
+    for (const row of accountRows) {
+      for (const entry of parseAccountModelCatalog(row.catalog)) {
+        anyCatalog = true;
+        keep.add(`${entry.modelId}\u0000${entry.endpointPath}`);
+      }
+    }
+    if (!anyCatalog) return;
+    const sources = includeBuiltin ? ["builtin", "discovered"] : ["discovered"];
+    const autoRows = await this.db
+      .select({ id: models.id, modelId: models.modelId, endpointPath: models.endpointPath })
+      .from(models)
+      .where(and(eq(models.providerId, providerId), inArray(models.source, sources)));
+    // Identity is `(model, route)`: a corrected wire family lands on a new row
+    // and leaves the old pair behind, so pruning by id alone would keep a dead
+    // route forever.
+    const orphaned = autoRows
+      .filter((row) => !keep.has(`${row.modelId}\u0000${row.endpointPath}`))
+      .map((row) => row.id);
+    if (orphaned.length === 0) return;
+    await this.db.delete(models).where(inArray(models.id, orphaned));
   }
 
   /**

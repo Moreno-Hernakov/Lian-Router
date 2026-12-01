@@ -69,6 +69,8 @@ export const queryKeys = {
     detail: (providerId: string) => ["console", "providers", providerId] as const,
     models: (providerId: string | undefined) =>
       ["console", "providers", providerId, "models"] as const,
+    modelGroups: (providerId: string | undefined) =>
+      ["console", "providers", providerId, "model-groups"] as const,
     flatAll: ["console", "providers", "models-flat-all"] as const,
     accounts: (providerId: string | undefined) =>
       ["console", "providers", providerId, "accounts"] as const,    autoClawCaptcha: () => ["console", "providers", "autoclaw", "captcha"] as const,

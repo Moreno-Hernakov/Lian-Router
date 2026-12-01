@@ -10,7 +10,9 @@ import { listAccountHealthEvents, recoverAccount, type AccountHealthEventRecord 
 import { encryptCredential, hashSecret } from "../../../security/crypto";
 import type { TelemetryBatchBuffer } from "../../../observability/telemetry-buffer";
 import type { BundledProviderCatalog } from "../../../providers/operations/provider-catalog-service";
-import { validateCompatibilityProfile, type ByokConnectionTestRequest, type ByokConnectionTestResult, type CreateProviderAccountRequest, type ModelCatalogEntry, type ProbeAllAccountsResult, type ProbeAllModelsResult, type ProbeModelRequest, type ProbeModelResult, type ProviderAccountResponse, type ProviderAccountTokenUsage, type ProviderCatalogStore, type ProviderRecord, type SetModelEnabledRequest, type UpdateProviderAccountRequest, ACCOUNT_MAX_INFLIGHT_BOUNDS } from "./contracts";
+import { validateCompatibilityProfile, type ByokConnectionTestRequest, type ByokConnectionTestResult, type CreateProviderAccountRequest, type ModelCatalogEntry, type ModelGroupsResponse, type ProbeAllAccountsResult, type ProbeAllModelsResult, type ProbeModelRequest, type ProbeModelResult, type ProviderAccountResponse, type ProviderAccountTokenUsage, type ProviderCatalogStore, type ProviderRecord, type SetModelEnabledRequest, type UpdateProviderAccountRequest, ACCOUNT_MAX_INFLIGHT_BOUNDS } from "./contracts";
+import { accountCatalogModelIds } from "../../../providers/discovery/account-catalog";
+import { modelGroupsFromAccountRows } from "./model-groups";
 import { ProviderProbingService, type ProbeOutboundResolver } from "../../../providers/discovery/probing-service";
 import type { ProbeDispatchFn } from "../../../providers/discovery/probe-dispatch";
 import type { NetworkPoolSelector } from "../../../network/pool/selector";
@@ -789,6 +791,7 @@ export class DrizzleProviderCatalogStore implements ProviderCatalogStore {
   ): Promise<ProviderAccountResponse | undefined> {
     const set: Partial<typeof providerAccounts.$inferInsert> = {};
     if (patch.label !== undefined) set.label = patch.label;
+    if (patch.systemPrompt !== undefined) set.systemPrompt = patch.systemPrompt;
     if (patch.secret !== undefined) {
       set.credentialCiphertext = encryptCredential(patch.secret);
       set.credentialFingerprint =
@@ -902,6 +905,8 @@ export class DrizzleProviderCatalogStore implements ProviderCatalogStore {
       ...(liveModelCooldowns(row.modelCooldowns) ?? {}),
       ...(row.lastRecoveredAt ? { lastRecoveredAt: row.lastRecoveredAt.toISOString() } : {}),
       createdAt: row.createdAt.toISOString(),
+      modelIds: accountCatalogModelIds(row.modelCatalog),
+      systemPrompt: row.systemPrompt ?? null,
     };
   }
 
@@ -948,5 +953,32 @@ export class DrizzleProviderCatalogStore implements ProviderCatalogStore {
 
   async syncModels(tenantId: string, providerId: string): Promise<{ synced: number }> {
     return this.probing.syncModels(tenantId, providerId);
+  }
+
+  async syncAccountModels(
+    tenantId: string,
+    providerId: string,
+    accountId: string,
+  ): Promise<{ synced: number }> {
+    return this.probing.syncAccountModels(tenantId, providerId, accountId);
+  }
+
+  async listModelGroups(tenantId: string, providerId: string): Promise<ModelGroupsResponse> {
+    const rows = await this.db
+      .select({
+        id: providerAccounts.id,
+        label: providerAccounts.label,
+        accountEmail: providerAccounts.accountEmail,
+        modelCatalog: providerAccounts.modelCatalog,
+      })
+      .from(providerAccounts)
+      .where(
+        and(
+          eq(providerAccounts.providerId, providerId),
+          globalOrOwnedBy(providerAccounts.tenantId, tenantId),
+        ),
+      )
+      .orderBy(asc(providerAccounts.createdAt), asc(providerAccounts.id));
+    return modelGroupsFromAccountRows(providerId, rows);
   }
 }

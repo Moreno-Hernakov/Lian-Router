@@ -26,6 +26,7 @@ import {
   type SnapshotBuilder,
 } from "./route-model";
 import { DEFAULT_PROXY_BYPASS_PROVIDER_IDS } from "../../providers/provider-registry";
+import { accountServesModel } from "../../providers/discovery/account-catalog";
 import type { WireFamily } from "../canonical-model";
 
 const CLAUDE_MODEL_FAMILIES = new Set(["opus", "sonnet", "haiku", "fable", "mythos"]);
@@ -221,6 +222,8 @@ const ACCOUNT_COLUMNS = {
   bypassProxy: providerAccounts.bypassProxy,
   cooldownUntil: providerAccounts.cooldownUntil,
   modelCooldowns: providerAccounts.modelCooldowns,
+  modelCatalog: providerAccounts.modelCatalog,
+  systemPrompt: providerAccounts.systemPrompt,
 } as const;
 
 const ALIAS_COLUMNS = {
@@ -585,6 +588,12 @@ class RouteCatalogRepository {
         continue;
       }
       for (const account of accounts) {
+        // Per-account model gate: a vendor key can belong to a group that
+        // serves a different model set, and the upstream answers a model from
+        // another group with a 404. An empty catalog means "never synced" and
+        // stays eligible, so accounts that predate per-key discovery keep the
+        // provider-wide behavior.
+        if (!accountServesModel(account.modelCatalog, model.modelId)) continue;
         const rowTenantId = account.tenantId ?? providerTenantId;
         if (
           rowTenantId !== null &&
@@ -656,7 +665,7 @@ class RouteCatalogRepository {
                     ...(networkPools.routing ? { network_pool_routing: networkPools.routing } : {}),
                   }
                 : {}),
-          ...withSystemPrompt(resolveSystemPrompt(model.providerId, rowTenantId)),
+          ...withSystemPrompt(account.systemPrompt ?? resolveSystemPrompt(model.providerId, rowTenantId)),
         };
         if (account.status === "cooldown") {
           // Expired cooldowns read as healthy here without a fire-and-forget
