@@ -12,8 +12,13 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { applyAutoPort } from "../src/launcher";
 import { describePortConflict, findFreePort, isPortBusy } from "../src/ports";
 
-/** Ports parked well above the ephemeral range so a parallel suite cannot take one. */
-const BASE_PORT = 46_120;
+/**
+ * Ports parked above every platform's ephemeral range so a parallel suite — or
+ * the CI runner's own outbound sockets — cannot take one. Windows allocates from
+ * 49152 and Linux from 32768–60999, so anything below 61000 is fair game there;
+ * 46120 was inside Linux's range and CI really did lose 46154 to it.
+ */
+const BASE_PORT = 61_120;
 
 const servers: { stop: (force?: boolean) => void }[] = [];
 
