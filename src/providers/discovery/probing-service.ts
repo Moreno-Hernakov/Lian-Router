@@ -46,6 +46,7 @@ import {
   resolveProbeTarget,
   selectProbeAccount,
   wireContextFrom,
+  type ProbeAccountSelection,
   type ProbeProviderRow,
 } from "./probe-phases";
 import { chatAdapter } from "../../transport/surface/chat/adapter";
@@ -111,6 +112,20 @@ const PROBE_ACCOUNT_CONCURRENCY = 8;
  * same retry spend.
  */
 const MAX_PROBE_EGRESS_FAILOVERS = 2;
+
+/**
+ * How long a probe remembers that it already refreshed a provider's catalogs
+ * after a gate miss.
+ *
+ * The refresh exists so a probe cannot report "no account lists this model"
+ * for a catalog that simply has not been synced since the vendor added it.
+ * Refreshing on every miss would hammer `/v1/models` — an operator clicking a
+ * stale model, or a harness retrying a genuinely absent id, would each spend a
+ * vendor round trip. One refresh per provider per window is enough to catch a
+ * stale catalog, and the window is short enough that a genuine vendor addition
+ * is picked up on the next attempt rather than needing a manual sync.
+ */
+const CATALOG_REFRESH_INTERVAL_MS = 60_000;
 
 /** One `(model, route)` pair a credential answered for, before catalog shaping. */
 interface AccountCatalogPair {
@@ -248,6 +263,13 @@ export class ProviderProbingService {
   private readonly poolSelector: NetworkPoolSelector | undefined;
   private readonly coolPool: ((poolId: string, providerId: string, error: ProxyConnectError) => void) | undefined;
   private readonly dispatchProbe: ProbeDispatchFn;
+  /**
+   * Last time each `(tenant, provider)` got a catalog refresh triggered by a
+   * probe's gate miss, so a stale-catalog check cannot become a vendor flood.
+   * Process-local on purpose: it bounds one instance's probe traffic, and a
+   * second instance refreshing once too is still one round trip, not a storm.
+   */
+  private readonly catalogRefreshAt = new Map<string, number>();
 
   constructor(deps: ProviderProbingDeps) {
     this.db = deps.db;
@@ -280,6 +302,45 @@ export class ProviderProbingService {
       .where(eq(providers.id, providerId))
       .limit(1);
     return rows[0];
+  }
+
+  /**
+   * Select the account a probe runs as, refreshing a stale catalog once first.
+   *
+   * The per-account catalog is a cache of `/v1/models` per credential. When the
+   * gate excludes every healthy account, the honest possibilities are "this
+   * provider's keys do not serve the model" and "the catalog has not been
+   * synced since the vendor added it". Only a refresh can tell them apart, so
+   * a gate miss spends exactly one sync before the probe answers. The refresh
+   * is rate-limited per provider: a retried probe for a genuinely absent id
+   * must not turn into a `/v1/models` loop against the vendor.
+   *
+   * A refresh that fails proves nothing about the model — it must not replace
+   * the gate's own answer with a discovery error — so its failures are
+   * swallowed and the original selection is reported.
+   */
+  private async selectProbeAccountWithRefresh(args: {
+    readonly tenantId: string;
+    readonly providerId: string;
+    readonly modelId: string | undefined;
+    readonly requestedAccountId: string | undefined;
+    readonly requiresAccount: boolean;
+  }): Promise<ProbeAccountSelection> {
+    const first = await selectProbeAccount({ db: this.db, ...args });
+    if (first.ok || first.reason !== "catalog_miss") return first;
+    const key = `${args.tenantId}\u0000${args.providerId}`;
+    const now = Date.now();
+    const last = this.catalogRefreshAt.get(key);
+    if (last !== undefined && now - last < CATALOG_REFRESH_INTERVAL_MS) return first;
+    // Stamp before awaiting so two probes racing for the same provider share
+    // one refresh instead of each spending a round trip.
+    this.catalogRefreshAt.set(key, now);
+    try {
+      await this.syncModels(args.tenantId, args.providerId);
+    } catch {
+      return first;
+    }
+    return await selectProbeAccount({ db: this.db, ...args });
   }
 
   /**
@@ -335,10 +396,10 @@ export class ProviderProbingService {
       request,
       providerWireRow,
     });
-    const account = await selectProbeAccount({
-      db: this.db,
+    const account = await this.selectProbeAccountWithRefresh({
       tenantId,
       providerId,
+      modelId,
       requestedAccountId: request.accountId,
       requiresAccount,
     });
@@ -617,10 +678,10 @@ export class ProviderProbingService {
       providerWireRow,
     });
 
-    const account = await selectProbeAccount({
-      db: this.db,
+    const account = await this.selectProbeAccountWithRefresh({
       tenantId,
       providerId,
+      modelId,
       requestedAccountId: request.accountId,
       requiresAccount,
     });

@@ -9,6 +9,7 @@ import { GatewayError } from "../../../src/transport/gateway-error";
 import { mapUpstreamHttpError } from "../../../src/transport/failure-policy";
 import type { ProbeDispatchRequest } from "../../../src/providers/discovery/probe-dispatch";
 import { applyDiscoveredWire, constrainWireFamily, resolveDiscoveredWire, staticEndpointForWire, supportedWireFamiliesForProvider } from "../../../src/providers/discovery/probe-wire";
+import { selectProbeAccount } from "../../../src/providers/discovery/probe-phases";
 import { CLINE_MODELS } from "../../../src/providers/integrations/cline/cline";
 import { createDefaultProviderRegistry } from "../../../src/providers/default-registry";
 import { defineModel } from "../../../src/providers/model-definition";
@@ -1798,6 +1799,62 @@ describe("probeModel respects the provider's wire contract", () => {
     expect(dialed.every((url) => url === "https://api.howtofix.id/v1/messages")).toBe(true);
   });
 
+  test("an upstream 503 keeps the provider's own body and never claims a gateway account shortage", async () => {
+    // Regression: xingchi answers 503 "No available accounts: no available
+    // accounts" for a model this gateway holds a healthy account for. Passed
+    // through unattributed, that sentence read as this router's own routing
+    // verdict, so the operator went looking for a catalog problem that did not
+    // exist. Exactly one sentence must reach the operator, and it must be the
+    // provider's.
+    const recorded: Array<{ httpStatus?: number; errorCategory?: string; errorOrigin?: string }> = [];
+    const probing = probingService(
+      probeDb({
+        provider: {
+          requiresAccount: true,
+          baseUrl: "https://api.xingchiapi.test/v1",
+          wireFamilyDefault: "responses",
+          compatibilityProfile: null,
+        },
+        storedModel: { wireFamily: "responses", endpointPath: "/responses" },
+      }),
+      {
+        telemetryBuffer: {
+          enqueue: (event: { httpStatus?: number; errorCategory?: string; errorOrigin?: string }) =>
+            recorded.push(event),
+        },
+        outboundFetchFor: () =>
+          (async () =>
+            new Response(
+              JSON.stringify({
+                error: { code: "api_error", message: "No available accounts: no available accounts" },
+              }),
+              {
+                status: 503,
+                headers: { "content-type": "application/json", "x-request-id": "req-1" },
+              },
+            )) as unknown as never,
+      },
+    );
+
+    const result = await probing.probeModel("tenant-1", "htf", { modelId: "claude-opus-5-5" });
+
+    expect(result.ok).toBe(false);
+    expect(result.httpStatus).toBe(503);
+    expect(result.error).toContain("upstream error: No available accounts: no available accounts");
+    expect(result.error).toContain("(upstream 503)");
+    // The gateway's own routing verdict must never be glued onto an upstream
+    // body: that is the collapse this regression exists to prevent.
+    expect(result.error).not.toContain("has no available account");
+    expect(result.error).not.toContain("candidate(s) unusable");
+
+    // The stored contract: the row the console Reads must say "upstream" too,
+    // not "gateway", or the operator still cannot tell whose failure it was.
+    expect(recorded).toHaveLength(1);
+    expect(recorded[0]?.httpStatus).toBe(503);
+    expect(recorded[0]?.errorOrigin).toBe("upstream");
+    expect(recorded[0]?.errorCategory).toBe("platform_unavailable");
+  });
+
   test("a provider with no declared contract keeps the stored row untouched", async () => {
     // `undefined` means "this provider declares nothing", not "no wires": the
     // gate must not second-guess a row when there is no contract to check it
@@ -1808,6 +1865,119 @@ describe("probeModel respects the provider's wire contract", () => {
       wireFamily: "messages",
       corrected: false,
     });
+  });
+});
+
+describe("probe account selection honours the per-account catalog gate", () => {
+  /**
+   * Minimal double for the selector's single `provider_accounts` read.
+   *
+   * `selectProbeAccount` asks one question of the database — which accounts does
+   * this provider hold, and what does each catalog list — so the double answers
+   * exactly that.
+   */
+  function gateDb(
+    accounts: ReadonlyArray<{
+      readonly id: string;
+      readonly modelCatalog: unknown;
+      readonly status?: string;
+      readonly cooldownUntil?: Date | null;
+    }>,
+  ) {
+    const rows = accounts.map((account) => ({
+      id: account.id,
+      tenantId: null,
+      credentialKind: "api_key",
+      status: account.status ?? "active",
+      cooldownUntil: account.cooldownUntil ?? null,
+      lastErrorAt: null,
+      consecutiveFailures: 0,
+      modelCatalog: account.modelCatalog,
+    }));
+    return {
+      select: (_columns?: unknown) => ({
+        from: (_table: unknown) => ({ where: async (_condition?: unknown) => rows }),
+      }),
+    } as never;
+  }
+
+  /** One synced catalog entry, in the shape the jsonb column stores. */
+  const catalog = (modelId: string) => [
+    {
+      modelId,
+      endpointPath: "/responses",
+      wireFamily: "responses",
+      syncedAt: "2026-12-01T00:00:00.000Z",
+    },
+  ];
+
+  const select = (db: unknown, modelId: string) =>
+    selectProbeAccount({
+      db: db as never,
+      tenantId: "tenant-1",
+      providerId: "xingchi",
+      modelId,
+      requestedAccountId: undefined,
+      requiresAccount: true,
+    });
+
+  test("an account whose catalog lists the model is selected, a sibling that does not is not", async () => {
+    const result = await select(
+      gateDb([
+        { id: "acct-anthropic", modelCatalog: catalog("claude-opus-5-5") },
+        { id: "acct-openai", modelCatalog: catalog("gpt-6.1-sol") },
+      ]),
+      "claude-opus-5-5",
+    );
+
+    expect(result).toEqual({
+      ok: true,
+      accountIds: ["acct-anthropic"],
+      accountId: "acct-anthropic",
+    });
+  });
+
+  test("every account listing another model reports a catalog miss, not a cooldown", async () => {
+    // Regression: the gate was the only reason nothing was selected, but the
+    // message claimed a cooldown and the probe dialled an account that provably
+    // could not serve the model.
+    const result = await select(
+      gateDb([{ id: "acct-openai", modelCatalog: catalog("gpt-6.1-sol") }]),
+      "claude-opus-5-5",
+    );
+
+    expect(result.ok).toBe(false);
+    if (result.ok) throw new Error("expected a refused selection");
+    expect(result.reason).toBe("catalog_miss");
+    expect(result.error).toContain("'claude-opus-5-5'");
+    expect(result.error).toContain("sync");
+    expect(result.error).not.toContain("cooling down");
+  });
+
+  test("a never-synced catalog stays eligible, and a parked account still reports the cooldown", async () => {
+    // Empty/null means "unknown", never "serves nothing": accounts that predate
+    // the column must keep routing exactly as before.
+    for (const empty of [[], null, undefined, "garbage"]) {
+      expect(
+        await select(gateDb([{ id: "acct-1", modelCatalog: empty }]), "claude-opus-5-5"),
+      ).toEqual({ ok: true, accountIds: ["acct-1"], accountId: "acct-1" });
+    }
+
+    const parked = await select(
+      gateDb([{ id: "acct-1", status: "disabled", modelCatalog: catalog("claude-opus-5-5") }]),
+      "claude-opus-5-5",
+    );
+    expect(parked.ok).toBe(false);
+    if (parked.ok) throw new Error("expected a refused selection");
+    expect(parked.reason).toBe("all_unusable");
+    expect(parked.error).toContain("disabled or cooling down");
+  });
+
+  test("no accounts at all reports no_account", async () => {
+    const result = await select(gateDb([]), "claude-opus-5-5");
+    expect(result.ok).toBe(false);
+    if (result.ok) throw new Error("expected a refused selection");
+    expect(result.reason).toBe("no_account");
   });
 });
 

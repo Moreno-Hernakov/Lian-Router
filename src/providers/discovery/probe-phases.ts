@@ -30,6 +30,7 @@ import {
   supportedWireFamiliesForProvider,
   type ProviderWireContext,
 } from "./probe-wire";
+import { accountServesModel } from "./account-catalog";
 import { OpenAICompatibleAdapter } from "../compatible-adapter";
 import { resolveByokWireProfile, stripEndpointBasePath } from "../operations/byok-wire-profile";
 import { recordAccountFailure, recordAccountSuccess } from "../operations/account-health-service";
@@ -203,10 +204,21 @@ export async function resolveProbeTarget(args: {
   return { wireFamily, endpointPath, sourceSurface };
 }
 
-/** The accounts a probe may use, in the order they should be tried. */
+/**
+ * The accounts a probe may use, in the order they should be tried.
+ *
+ * The failure arm carries `reason` because the three ways a probe can find no
+ * account are genuinely different operator actions — the provider has no
+ * account at all, every account is parked, or every account that is healthy
+ * serves a different model set. Collapsing them into one sentence is how an
+ * operator ends up re-reading a catalog that was never the problem.
+ */
 export type ProbeAccountSelection =
   | { readonly ok: true; readonly accountIds: readonly string[]; readonly accountId: string | undefined }
-  | { readonly ok: false; readonly error: string };
+  | { readonly ok: false; readonly reason: ProbeAccountUnavailableReason; readonly error: string };
+
+/** Why a probe could not be given an account to run as. */
+export type ProbeAccountUnavailableReason = "no_account" | "all_unusable" | "catalog_miss";
 
 /**
  * How many usable accounts one probe may try.
@@ -251,10 +263,14 @@ export async function selectProbeAccount(args: {
   readonly db: LianRouterDatabase;
   readonly tenantId: string;
   readonly providerId: string;
+  /** The model the probe will dial. Required: the catalog gate is a per-model
+   * question, and a probe that skips it dials an account live routing would
+   * never choose. */
+  readonly modelId: string | undefined;
   readonly requestedAccountId: string | undefined;
   readonly requiresAccount: boolean;
 }): Promise<ProbeAccountSelection> {
-  const { db, tenantId, providerId, requestedAccountId, requiresAccount } = args;
+  const { db, tenantId, providerId, modelId, requestedAccountId, requiresAccount } = args;
   const accountRows = requiresAccount
     ? await db
         .select({
@@ -265,6 +281,7 @@ export async function selectProbeAccount(args: {
           cooldownUntil: providerAccounts.cooldownUntil,
           lastErrorAt: providerAccounts.lastErrorAt,
           consecutiveFailures: providerAccounts.consecutiveFailures,
+          modelCatalog: providerAccounts.modelCatalog,
         })
         .from(providerAccounts)
         .where(
@@ -276,24 +293,29 @@ export async function selectProbeAccount(args: {
         )
     : [];
   const now = Date.now();
-  const usableAccounts = accountRows
-    .filter(
-      (row) =>
-        row.status !== "disabled" &&
-        (row.cooldownUntil === null || row.cooldownUntil.getTime() <= now),
-    )
-    .sort((left, right) => {
-      // Tenant-owned rows win over shared ones, then the least-recently-failed
-      // and least-failed rows: a pooled provider can hold many accounts the
-      // upstream has already restricted, and always starting from the same
-      // head kept re-probing the blocked ones.
-      const tenantRank = Number(right.tenantId !== null) - Number(left.tenantId !== null);
-      if (tenantRank !== 0) return tenantRank;
-      const leftFailedAt = left.lastErrorAt?.getTime() ?? 0;
-      const rightFailedAt = right.lastErrorAt?.getTime() ?? 0;
-      if (leftFailedAt !== rightFailedAt) return leftFailedAt - rightFailedAt;
-      return left.consecutiveFailures - right.consecutiveFailures;
-    });
+  const healthyAccounts = accountRows.filter(
+    (row) =>
+      row.status !== "disabled" &&
+      (row.cooldownUntil === null || row.cooldownUntil.getTime() <= now),
+  );
+  // Same predicate `route-catalog.ts` uses, so a probe and live routing can
+  // never disagree about which accounts may serve this model.
+  const usableAccounts = (
+    modelId === undefined
+      ? healthyAccounts
+      : healthyAccounts.filter((row) => accountServesModel(row.modelCatalog, modelId))
+  ).sort((left, right) => {
+    // Tenant-owned rows win over shared ones, then the least-recently-failed
+    // and least-failed rows: a pooled provider can hold many accounts the
+    // upstream has already restricted, and always starting from the same
+    // head kept re-probing the blocked ones.
+    const tenantRank = Number(right.tenantId !== null) - Number(left.tenantId !== null);
+    if (tenantRank !== 0) return tenantRank;
+    const leftFailedAt = left.lastErrorAt?.getTime() ?? 0;
+    const rightFailedAt = right.lastErrorAt?.getTime() ?? 0;
+    if (leftFailedAt !== rightFailedAt) return leftFailedAt - rightFailedAt;
+    return left.consecutiveFailures - right.consecutiveFailures;
+  });
   const accountIds = (
     requestedAccountId !== undefined
       ? [requestedAccountId]
@@ -301,12 +323,31 @@ export async function selectProbeAccount(args: {
   );
   const accountId = accountIds[0];
   if (!accountId && requiresAccount) {
+    // Three different situations, three different sentences. "No account" and
+    // "every account parked" were already distinct; the third — healthy
+    // accounts that simply do not list this model — used to collapse into the
+    // second, sending the operator to wait out a cooldown that never ran.
+    if (accountRows.length === 0) {
+      return {
+        ok: false,
+        reason: "no_account",
+        error: "No account configured for this provider yet — add one before probing a model.",
+      };
+    }
+    if (healthyAccounts.length === 0) {
+      return {
+        ok: false,
+        reason: "all_unusable",
+        error: "All configured accounts for this provider are disabled or cooling down.",
+      };
+    }
     return {
       ok: false,
+      reason: "catalog_miss",
       error:
-        accountRows.length > 0
-          ? "All configured accounts for this provider are disabled or cooling down."
-          : "No account configured for this provider yet — add one before probing a model.",
+        modelId === undefined
+          ? "No usable account for this provider is currently routable."
+          : `No account's model catalog lists '${modelId}' — sync this provider's models, then probe again.`,
     };
   }
   return { ok: true, accountIds, accountId };
@@ -598,7 +639,14 @@ export function computeProbeVerdict(args: {
     const wireLabel = `${wireFamily} ${endpointPath}`;
     const statusLabel =
       status === undefined ? "" : upstreamOwned ? ` (upstream ${status})` : ` (${status})`;
-    errorMessage = `${providerId}/${modelId} via ${wireLabel} — ${pretty}${statusLabel}`;
+    // An upstream failure is the provider's own sentence, not this gateway's.
+    // Vendors answer with text that sounds like a routing verdict — xingchi's
+    // 503 body is literally "No available accounts" — so an unattributed
+    // passthrough reads as "the gateway has no account for this model" and
+    // sends the operator looking for a catalog problem that does not exist.
+    // Exactly one sentence is emitted: the provider's, labelled as such.
+    const body = upstreamOwned ? `upstream error: ${pretty}` : pretty;
+    errorMessage = `${providerId}/${modelId} via ${wireLabel} — ${body}${statusLabel}`;
     // Surface the upstream request id when present for quick log correlation.
     if (
       dispatchError instanceof GatewayError &&
