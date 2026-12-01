@@ -26,6 +26,7 @@ import {
   useRefreshXingchiBalance,
   useXingchiBalance,
   type XingchiAccountBalance,
+  type XingchiAuthState,
   type XingchiCheckinOutcome,
   type XingchiCheckinState,
   type XingchiUnboundSession,
@@ -66,10 +67,18 @@ function formatClock(iso: string | null): string {
   return at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
-function checkinState(checkin: XingchiCheckinState | null): {
+function checkinState(
+  checkin: XingchiCheckinState | null,
+  authState: XingchiAuthState | undefined,
+): {
   readonly text: string;
   readonly tone: "ok" | "info" | "disabled";
 } {
+  // A dead session is a specific diagnosis, not an unexplained blank: the
+  // operator's next move is to re-import the account, so say that instead of
+  // "state unavailable", which reads like the vendor is down.
+  if (authState === "needs_login")
+    return { text: "session expired — re-import", tone: "disabled" };
   if (checkin === null) return { text: "check-in state unavailable", tone: "disabled" };
   if (!checkin.enabled) return { text: "disabled", tone: "disabled" };
   if (checkin.claimedToday) return { text: "claimed today", tone: "ok" };
@@ -90,7 +99,7 @@ function XingchiAccountRow({
   readonly onStats: (account: XingchiAccountBalance) => void;
   readonly onLink: (account: XingchiAccountBalance) => void;
 }): ReactNode {
-  const state = checkinState(account.checkin);
+  const state = checkinState(account.checkin, account.authState);
   const settled = account.checkin !== null && (!account.checkin.enabled || account.checkin.claimedToday);
   const sessionLinked = account.auth === "session" && account.email !== null;
   const name = account.email ?? account.label ?? "xingchi account";

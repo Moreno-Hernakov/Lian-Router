@@ -51,14 +51,23 @@ import {
   claimCheckin as claimXingchiCheckin,
   listSessions as listXingchiSessions,
   persistLinkedSession as persistXingchiSession,
+  readCheckinState as readXingchiCheckinState,
   readProfile as readXingchiProfile,
   refreshAccount as refreshXingchiAccount,
   refreshAllAccounts as refreshXingchiAccounts,
   type XingchiClaimResult,
 } from "../../providers/integrations/xingchi/xingchi-session";
 import { readXingchiAccountStats } from "../../providers/integrations/xingchi/xingchi-stats";
-import { readXingchiBalanceSnapshot, writeXingchiBalanceSnapshot } from "../../providers/integrations/xingchi/xingchi-balance-snapshot";
+import {
+  readXingchiBalanceSnapshot,
+  recordXingchiLiveRead,
+  writeXingchiBalanceSnapshot,
+} from "../../providers/integrations/xingchi/xingchi-balance-snapshot";
 import { mergeXingchiAccounts } from "../../providers/integrations/xingchi/xingchi-account-list";
+import {
+  createXingchiLiveHydrator,
+  type XingchiSessionToken,
+} from "../../providers/integrations/xingchi/xingchi-live-read";
 import {
   loginAndValidate as loginXingchiPassword,
   inspectAccessToken as inspectXingchiAccessToken,
@@ -372,11 +381,21 @@ export function registerAccountQuotaTenantRoutes(
           ),
         listXingchiSessions(),
       ]);
-      const accessByEmail = new Map(
-        sessions
-          .filter((session) => typeof session.access_token === "string")
-          .map((session) => [session.email.toLowerCase(), session.access_token as string]),
-      );
+      // The token and its expiry travel together: a live read needs to know
+      // whether the access token can still answer before it spends a request,
+      // and whether a refresh token exists to rescue it if it cannot.
+      const tokensByEmail = new Map<string, XingchiSessionToken>();
+      for (const session of sessions) {
+        const token =
+          typeof session.access_token === "string" ? session.access_token.trim() : "";
+        if (token.length === 0) continue;
+        tokensByEmail.set(session.email.toLowerCase(), {
+          access: token,
+          refresh: typeof session.refresh_token === "string" ? session.refresh_token : "",
+          expiresAt:
+            typeof session.access_expires_at === "string" ? session.access_expires_at : null,
+        });
+      }
       const merged = mergeXingchiAccounts(
         snapshot?.accounts ?? [],
         stored.map((row) => ({
@@ -388,40 +407,40 @@ export function registerAccountQuotaTenantRoutes(
         })),
         sessions.map((session) => session.email),
       );
-      // A freshly linked session has no snapshot row yet. Reading the profile
-      // with its cached access token is a live read, not a rotation, and it is
-      // what makes the row show a balance the moment linking succeeds. Unbound
-      // sessions get the same read so the collapsed subsection is not blank.
+      // A freshly linked session has no snapshot row yet, and an account linked
+      // by pasting an access token never gets one: the host timer rotates
+      // refresh tokens, and there is none to rotate. Reading profile and
+      // check-in with the cached access token is a live read, not a rotation,
+      // and it is what lets the card answer without the timer at all. One read
+      // per address per pass, shared by every row naming it.
+      //
       // `?live=1` is the operator pressing Refresh: re-read every linked
       // session from the vendor instead of trusting the timer's snapshot. The
       // snapshot is a cache with its own cadence, so without this the button
       // re-served a stale number and could not change what it displayed.
       const forceLive = new URL(request.url).searchParams.get("live") === "1";
-      const withLiveProfile = async <
-        T extends {
-          readonly email: string | null;
-          readonly balance: number | null;
-          readonly status: string | null;
-        },
-      >(
-        row: T,
-      ): Promise<T> => {
-        if (!forceLive && row.balance !== null) return row;
-        if (row.email === null) return row;
-        const access = accessByEmail.get(row.email.toLowerCase());
-        if (access === undefined) return row;
-        const profile = await readXingchiProfile(access);
-        if (profile === null) return row;
-        return {
-          ...row,
-          balance: typeof profile["balance"] === "number" ? profile["balance"] : null,
-          status: typeof profile["status"] === "string" ? profile["status"] : row.status,
-        };
-      };
-      const [accounts, unboundSessions] = await Promise.all([
-        Promise.all(merged.accounts.map(withLiveProfile)),
-        Promise.all(merged.unboundSessions.map(withLiveProfile)),
-      ]);
+      const liveReads = createXingchiLiveHydrator({
+        profile: (token) => readXingchiProfile(token),
+        checkin: (token) => readXingchiCheckinState(token),
+      });
+      const accountRead = await liveReads.hydrate(merged.accounts, tokensByEmail, {
+        force: forceLive,
+      });
+      const unboundRead = await liveReads.hydrate(merged.unboundSessions, tokensByEmail, {
+        force: forceLive,
+      });
+      const accounts = accountRead.rows;
+      const unboundSessions = unboundRead.rows;
+      const readAt = unboundRead.readAt ?? accountRead.readAt;
+      if (readAt !== null) {
+        try {
+          // Write the read back so the timer, the card and the auto-claim pass
+          // agree on `updatedAt`. A read-only data dir must not fail the read.
+          await recordXingchiLiveRead(liveReads.patches(), readAt);
+        } catch {
+          // The response is still true; only the cache write was lost.
+        }
+      }
       const live = [
         ...accounts.filter((account) => account.auth === "session"),
         ...unboundSessions,
@@ -430,8 +449,10 @@ export function registerAccountQuotaTenantRoutes(
       const healthy = live.filter((account) => account.error === null).length;
       // A live read also refreshes the shared cache, so every consumer sees the
       // vendor's numbers instead of the console being fresher for one poll and
-      // then snapping back to the timer's older file.
-      const updatedAt = forceLive ? new Date().toISOString() : (snapshot?.updatedAt ?? null);
+      // then snapping back to the timer's older file. `readAt` is the instant
+      // the vendor actually answered, so the footer is honest even on a pass
+      // that only filled the check-in state.
+      const updatedAt = readAt ?? (forceLive ? new Date().toISOString() : (snapshot?.updatedAt ?? null));
       if (forceLive) {
         await writeXingchiBalanceSnapshot({
           ...(updatedAt === null ? {} : { updatedAt }),
