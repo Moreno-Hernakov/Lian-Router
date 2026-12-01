@@ -9,10 +9,13 @@ import { createProviderProbingServiceForTests } from "../../../src/providers/dis
 import { accountCatalogModelIds } from "../../../src/providers/discovery/account-catalog";
 import { GatewayError } from "../../../src/transport/gateway-error";
 
-/** Discovery fetch that answers from a queue, so each account can differ. */
-function queueFetch(queue: Array<Array<string>>) {
-  return (async () => {
-    const ids = queue.shift() ?? [];
+/** Discovery fetch that answers per key, so each account can differ. */
+function catalogFetch(answers: Record<string, readonly string[]>) {
+  return (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    const headers = new Headers(init?.headers);
+    const presented = headers.get("authorization") ?? headers.get("x-api-key") ?? "";
+    const key = Object.keys(answers).find((candidate) => presented.includes(candidate));
+    const ids = key === undefined ? [] : (answers[key] ?? []);
     return new Response(JSON.stringify({ object: "list", data: ids.map((id) => ({ id })) }), {
       status: 200,
       headers: { "content-type": "application/json" },
@@ -26,12 +29,12 @@ dbDescribe("probing service — per-account catalog union and pruning", () => {
   const tenantId = randomUUID();
   let accountA = "";
   let accountB = "";
-  let queue: Array<Array<string>> = [];
+  let answers: Record<string, readonly string[]> = {};
 
   const service = () =>
     createProviderProbingServiceForTests({
       db,
-      outboundFetchFor: () => ({ fetch: queueFetch(queue) }),
+      outboundFetchFor: () => ({ fetch: catalogFetch(answers) }),
     });
 
   beforeAll(async () => {
@@ -96,7 +99,7 @@ dbDescribe("probing service — per-account catalog union and pruning", () => {
   }
 
   test("each key records its own slice and the provider list is the union", async () => {
-    queue = [["gpt-sync"], ["claude-sync"]];
+    answers = { "sk-openai-key": ["gpt-sync"], "sk-anthropic-key": ["claude-sync"] };
     const result = await service().syncModels(tenantId, providerId);
     expect(result.synced).toBe(2);
     expect((await catalogOf(accountA)).sort()).toEqual(["gpt-sync"]);
@@ -105,11 +108,11 @@ dbDescribe("probing service — per-account catalog union and pruning", () => {
   });
 
   test("a model no account lists any more is deleted; a live one survives", async () => {
-    queue = [["gpt-sync"], ["claude-sync"]];
+    answers = { "sk-openai-key": ["gpt-sync"], "sk-anthropic-key": ["claude-sync"] };
     await service().syncModels(tenantId, providerId);
 
     // The first key now answers nothing, the second still serves its model.
-    queue = [[], ["claude-sync"]];
+    answers = { "sk-openai-key": [], "sk-anthropic-key": ["claude-sync"] };
     await service().syncModels(tenantId, providerId);
 
     expect(await catalogOf(accountA)).toEqual([]);
@@ -118,7 +121,7 @@ dbDescribe("probing service — per-account catalog union and pruning", () => {
   });
 
   test("syncAccountModels reads only the named key", async () => {
-    queue = [["claude-sync"]];
+    answers = { "sk-anthropic-key": ["claude-sync"] };
     const result = await service().syncAccountModels(tenantId, providerId, accountB);
     expect(result.synced).toBe(1);
     expect(await catalogOf(accountB)).toEqual(["claude-sync"]);
