@@ -67,6 +67,9 @@ export function cliMappingSourceKeys(toolId: string, sourceModel: string): reado
 
 type RouteCandidateWithHealth = RouteCandidate & {
   health_status?: "cooldown" | "disabled" | "unhealthy";
+  /** Mutated below while the health verdict is applied; `RouteCandidate` keeps
+   * it readonly for consumers, which is the whole point. */
+  cooldown_until?: number;
 };
 
 /**
@@ -659,8 +662,12 @@ class RouteCatalogRepository {
           // Expired cooldowns read as healthy here without a fire-and-forget
           // write: AccountHealthSweeper materializes the recovery every 30s,
           // so the builder stays a pure read (no UPDATE racing the request).
-          if (account.cooldownUntil && account.cooldownUntil.getTime() > Date.now()) {
+          // The deadline travels with the candidate so a snapshot cached
+          // before it passes cannot keep excluding the account afterwards.
+          const deadline = account.cooldownUntil?.getTime();
+          if (deadline !== undefined && Number.isFinite(deadline) && deadline > Date.now()) {
             candidate.health_status = "cooldown";
+            candidate.cooldown_until = deadline;
           }
         } else if (account.status === "degraded") {
           // Degraded is a terminal routing exclusion until an explicit
@@ -673,8 +680,14 @@ class RouteCatalogRepository {
         // cooling down without affecting the account's overall status.
         const modelCooldowns = account.modelCooldowns as Record<string, string> | null;
         const modelCooldownUntil = modelCooldowns?.[model.modelId];
-        if (modelCooldownUntil && new Date(modelCooldownUntil).getTime() > Date.now()) {
+        const modelDeadline =
+          typeof modelCooldownUntil === "string" ? Date.parse(modelCooldownUntil) : Number.NaN;
+        if (Number.isFinite(modelDeadline) && modelDeadline > Date.now()) {
           candidate.health_status = "cooldown";
+          candidate.cooldown_until =
+            candidate.cooldown_until === undefined
+              ? modelDeadline
+              : Math.max(candidate.cooldown_until, modelDeadline);
         }
         if (tenantId === undefined || candidate.tenant_id === null || candidate.tenant_id === tenantId) {
           candidates.push(candidate);

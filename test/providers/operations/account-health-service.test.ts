@@ -161,6 +161,78 @@ dbDescribe("Account Health Recorder & Auto-Recovery", () => {
     expect(rows[0]?.lastErrorAt).toBeInstanceOf(Date);
   });
 
+  test("model-capacity failure cools only the (account, model) pair, not the account", async () => {
+    const db = getDb();
+    const { accountId } = await createTestAccount("active");
+
+    // A 503 "model overloaded" is routinely reported with provider scope. The
+    // earlier guard only took the model-scoped arm for account scope, so the
+    // whole account went to cooldown and every sibling model became
+    // `accounts_unavailable` for the same window.
+    const classification = await recordAccountFailure(
+      db,
+      accountId,
+      new Error("This model is currently overloaded. Please try again later."),
+      {
+        origin: "upstream",
+        scope: "provider",
+        statusCode: 503,
+        modelId: "gemini-4-hydrogen-medium",
+      },
+    );
+
+    expect(classification?.category).toBe("model_capacity");
+    const rows = await db.select().from(providerAccounts).where(eq(providerAccounts.id, accountId));
+    expect(rows[0]?.status).toBe("active");
+    expect(rows[0]?.cooldownUntil).toBeNull();
+    const cooldowns = rows[0]?.modelCooldowns as Record<string, string>;
+    expect(cooldowns["gemini-4-hydrogen-medium"]).toBeDefined();
+  });
+
+  test("recordAccountSuccess clears the per-model cooldown it proved healthy", async () => {
+    const db = getDb();
+    const { accountId } = await createTestAccount("active");
+    const model = "gemini-4-hydrogen-medium";
+
+    // A successful probe of this exact model (the probing service passes the
+    // model id) proves the (account, model) pair works, so the exclusion the
+    // previous hub request earned must not outlive it — otherwise the probe
+    // reports healthy while /v1 keeps answering accounts_unavailable.
+    await db
+      .update(providerAccounts)
+      .set({ modelCooldowns: { [model]: new Date(Date.now() + 3_600_000).toISOString() } })
+      .where(eq(providerAccounts.id, accountId));
+
+    const recovered = await recordAccountSuccess(db, accountId, model);
+    expect(recovered).toBe(true);
+
+    const rows = await db.select().from(providerAccounts).where(eq(providerAccounts.id, accountId));
+    expect(rows[0]?.modelCooldowns).toEqual({});
+    expect(rows[0]?.status).toBe("active");
+  });
+
+  test("recordAccountSuccess for one model leaves another model's cooldown intact", async () => {
+    const db = getDb();
+    const { accountId } = await createTestAccount("active");
+
+    await db
+      .update(providerAccounts)
+      .set({
+        modelCooldowns: {
+          "gemini-4-hydrogen-medium": new Date(Date.now() + 3_600_000).toISOString(),
+          "gemini-4-hydrogen-flash": new Date(Date.now() + 3_600_000).toISOString(),
+        },
+      })
+      .where(eq(providerAccounts.id, accountId));
+
+    await recordAccountSuccess(db, accountId, "gemini-4-hydrogen-flash");
+
+    const rows = await db.select().from(providerAccounts).where(eq(providerAccounts.id, accountId));
+    const cooldowns = rows[0]?.modelCooldowns as Record<string, string>;
+    expect(cooldowns["gemini-4-hydrogen-flash"]).toBeUndefined();
+    expect(cooldowns["gemini-4-hydrogen-medium"]).toBeDefined();
+  });
+
   test("sweepExpiredCooldowns prunes expired model cooldown keys", async () => {
     const db = getDb();
     const { accountId } = await createTestAccount("active");

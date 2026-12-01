@@ -702,6 +702,12 @@ dbDescribe("createDatabaseSnapshotBuilder — zero-account provider eligibility"
         (c) => c.provider_id === gatedProviderId && c.model_id === gatedModelId,
       );
       expect((coolingCandidate as { health_status?: string })?.health_status).toBe("cooldown");
+      // The deadline rides on the candidate: the router needs it both to stop
+      // excluding the account once it passes (a cached snapshot otherwise
+      // outlives the cooldown) and to tell the client how long to wait.
+      const deadline = coolingCandidate?.cooldown_until;
+      expect(typeof deadline).toBe("number");
+      expect(deadline).toBeGreaterThan(Date.now());
 
       // Recovery clears the map, so the same (account, model) pair routes again.
       await db

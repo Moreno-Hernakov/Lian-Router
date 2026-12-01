@@ -51,6 +51,20 @@ export interface RouteCandidate {
   readonly network_pool_routing?: PoolRoutingSetting & { readonly tenantId: string };
   /** `null`/`undefined` = globally routable; a tenant id = routable only for that tenant's requests (BYOK). */
   readonly tenant_id?: string | null;
+  /**
+   * Epoch-ms instant this candidate stops being cooling-down, set only
+   * alongside `health_status: "cooldown"`.
+   *
+   * Snapshots are cached and carry a health verdict computed when the catalog
+   * was built. Without the deadline a snapshot built while an account cooled
+   * keeps excluding that account after `cooldownUntil` has passed, until some
+   * unrelated mutation invalidates the cache — the dispatcher then answers
+   * `accounts_unavailable` for an account that is healthy again. The evaluator
+   * compares this against the wall clock at plan time, and the router turns it
+   * into the error's `retryAfterMs`/`retryAt` hint so a harness can back off
+   * for exactly as long as the cooldown really lasts.
+   */
+  readonly cooldown_until?: number;
   /** `false` only for a genuinely credential-less provider (e.g. OpenCode
    * Free) dispatched with zero `provider_accounts` rows — the handler skips
    * `resolveCredentialForAccount` and dispatches with a `"none"` credential.
@@ -255,14 +269,32 @@ export function accountsUnavailableError(
   requested: string,
   reasons: readonly string[],
   routed: string = requested,
+  retryAfterMs?: number,
 ): GatewayError {
   const distinct = [...new Set(reasons)].sort();
   const routeNote = routed === requested ? "" : ` routed to '${routed}'`;
+  // The wait is evidence, not a guess: it is the earliest cooldown deadline
+  // among the rejected candidates. Without it a client harness can only retry
+  // blind — which is how a request lands here ten times in a row while the
+  // account is cooling. Only a finite, positive remainder is reported.
+  const waitMs =
+    typeof retryAfterMs === "number" && Number.isFinite(retryAfterMs) && retryAfterMs > 0
+      ? Math.ceil(retryAfterMs)
+      : undefined;
+  const waitNote = waitMs === undefined ? "" : ` (retry after ${Math.ceil(waitMs / 1000)}s)`;
   return new GatewayError(
     "accounts_unavailable",
     503,
-    `Model '${requested}'${routeNote} has no available account (${reasons.length} candidate(s) unusable: ${distinct.join(", ")})`,
-    { model: requested, routed_model: routed, reasons: distinct, candidate_count: reasons.length },
+    `Model '${requested}'${routeNote} has no available account (${reasons.length} candidate(s) unusable: ${distinct.join(", ")})${waitNote}`,
+    {
+      model: requested,
+      routed_model: routed,
+      reasons: distinct,
+      candidate_count: reasons.length,
+      ...(waitMs === undefined
+        ? {}
+        : { retryAfterMs: waitMs, retryAt: new Date(Date.now() + waitMs).toISOString() }),
+    },
   );
 }
 

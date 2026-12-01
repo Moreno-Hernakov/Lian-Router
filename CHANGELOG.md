@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### A passing probe clears the cooldown that blocked `/v1`
+
+A rate-limit or model-capacity failure cooled the account (or, for capacity with provider scope, the
+whole account) while the probe addressed the account by id and never consulted routing eligibility —
+so the probe reported healthy and `/v1` kept answering `accounts_unavailable` for the same model.
+A successful probe/dispatch now drops the exact `(account, model)` cooldown entry it proved, model
+capacity always cools only the pair when the caller names the model, and `accounts_unavailable`
+carries `retryAfterMs`/`retryAt` (plus a `retry-after` header) so a harness backs off for the real
+remaining window. Cooldown exclusion is also re-evaluated against the wall clock at plan time, so a
+cached snapshot cannot outlive the deadline it recorded.
+
 ## 2.4.20
 
 ### Headless hosts can run the vendor login too

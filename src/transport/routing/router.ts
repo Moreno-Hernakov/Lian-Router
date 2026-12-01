@@ -275,8 +275,15 @@ export class EligibilityEvaluator {
     };
     if (state.account_locked || state.locked)
       return { eligible: false, reason: "locked", candidate };
-    if (state.health_status === "cooldown")
-      return { eligible: false, reason: "cooldown", candidate };
+    if (state.health_status === "cooldown") {
+      // The snapshot caches the verdict taken when the catalog was built; the
+      // deadline itself is the truth. Re-checking it here means an account
+      // whose cooldown has elapsed routes again on the very next plan, even if
+      // no mutation has invalidated the snapshot since, and a deadline that is
+      // absent or unparseable can never exclude a candidate forever.
+      if (candidate.cooldown_until === undefined || candidate.cooldown_until > Date.now())
+        return { eligible: false, reason: "cooldown", candidate };
+    }
     if (state.health_status === "disabled")
       return { eligible: false, reason: "disabled", candidate };
     if (state.health_status === "unhealthy" || state.health_status === "degraded")
@@ -501,10 +508,23 @@ export class RoutingEngine {
     const decisions = matching.map((candidate) => this.eligibility.evaluate(candidate));
     let eligible = decisions.filter((d) => d.eligible).map((d) => d.candidate);
     if (eligible.length === 0) {
+      // Earliest real deadline among the cooling candidates, in ms. Only
+      // `cooldown` decisions carry one; every other exclusion says nothing
+      // about *when* it clears, so no hint is invented for them.
+      const now = Date.now();
+      let retryAfterMs: number | undefined;
+      for (const decision of decisions) {
+        if (decision.reason !== "cooldown") continue;
+        const until = decision.candidate.cooldown_until;
+        if (until === undefined || until <= now) continue;
+        const remaining = until - now;
+        if (retryAfterMs === undefined || remaining < retryAfterMs) retryAfterMs = remaining;
+      }
       throw accountsUnavailableError(
         requestedModel,
         decisions.map((d) => d.reason),
         resolved.model,
+        retryAfterMs,
       );
     }
     // Capability-aware routing: filter against snapshot capability profiles

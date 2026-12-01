@@ -405,8 +405,14 @@ export function classifyAccountError(
     lower.includes("temporarily unavailable");
   if (capacitySignal) {
     const cooldownMs = headerCooldown ?? messageCooldown ?? MODEL_CAPACITY_COOLDOWN_MS();
-    const modelScopedMutation =
-      origin === "upstream" && scope === "account" && options?.modelId !== undefined;
+    // Capacity is a property of one model: "gemini-4-hydrogen-medium is
+    // overloaded" says nothing about the other models this account serves.
+    // The old guard also required `scope === "account"`, but a capacity
+    // failure is routinely reported with provider scope — which cooled the
+    // WHOLE account and made every sibling model unavailable for the same
+    // window even though only one model was saturated. Whenever the caller
+    // names the model, cool the pair, never the account.
+    const modelScopedMutation = origin === "upstream" && options?.modelId !== undefined;
     return result(
       "model_capacity",
       "cooldown",
@@ -540,10 +546,20 @@ async function persistAccountFailure(
   }
 }
 
-/** Clears failure state after a successful dispatch; true when the account changed. */
+/**
+ * Clears failure state after a successful dispatch; true when the account
+ * changed.
+ *
+ * `modelId` is the model the success proves healthy. A per-model cooldown is
+ * an exclusion of one (account, model) pair, so a success on that pair must
+ * drop exactly that key — this is what makes a passing probe clear the very
+ * state that made `/v1` answer `accounts_unavailable`. Other models' entries
+ * are left alone: success on model B says nothing about model A's limit.
+ */
 async function persistAccountSuccess(
   db: LianRouterDatabase,
   accountId: string,
+  modelId?: string,
 ): Promise<boolean> {
   const mutate = async (client: LianRouterDatabase): Promise<boolean> => {
     const rows = await client
@@ -554,7 +570,13 @@ async function persistAccountSuccess(
     const account = rows[0];
     if (!account || account.status === "disabled") return false;
     const fromStatus = account.status;
-    const hadFailures = (account.consecutiveFailures ?? 0) > 0 || account.status !== "active";
+    const existingCooldowns = (account.modelCooldowns as Record<string, string> | null) ?? {};
+    const clearsModelCooldown = modelId !== undefined && existingCooldowns[modelId] !== undefined;
+    const hadFailures =
+      (account.consecutiveFailures ?? 0) > 0 ||
+      account.status !== "active" ||
+      account.cooldownUntil !== null ||
+      clearsModelCooldown;
     const now = new Date();
     await client
       .update(providerAccounts)
@@ -563,6 +585,13 @@ async function persistAccountSuccess(
         consecutiveFailures: 0,
         cooldownUntil: null,
         lastSuccessAt: now,
+        ...(clearsModelCooldown
+          ? {
+              modelCooldowns: Object.fromEntries(
+                Object.entries(existingCooldowns).filter(([key]) => key !== modelId),
+              ),
+            }
+          : {}),
         ...(hadFailures ? { lastRecoveredAt: now } : {}),
       })
       .where(eq(providerAccounts.id, accountId));
@@ -754,8 +783,9 @@ export async function recordAccountFailure(
 export async function recordAccountSuccess(
   db: LianRouterDatabase,
   accountId: string,
+  modelId?: string,
 ): Promise<boolean> {
-  return persistAccountSuccess(db, accountId);
+  return persistAccountSuccess(db, accountId, modelId);
 }
 
 /**
@@ -779,7 +809,7 @@ export async function reportAttemptOutcome(
 ): Promise<void> {
   if (!report.accountId) return;
   if (report.error === undefined) {
-    const recovered = await recordAccountSuccess(db, report.accountId).catch(() => false);
+    const recovered = await recordAccountSuccess(db, report.accountId, report.modelId).catch(() => false);
     if (recovered) await report.snapshotService?.invalidate();
     return;
   }

@@ -482,7 +482,7 @@ export async function recordProbeHealth(args: {
   // recordAccountSuccess is a no-op write for already-healthy accounts and
   // never throws.
   if (dispatchError === undefined && accountId) {
-    await recordAccountSuccess(db, accountId)
+    await recordAccountSuccess(db, accountId, modelId)
       .then((recovered) => {
         if (recovered) void invalidator?.invalidate();
       })
