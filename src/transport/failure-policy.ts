@@ -246,7 +246,11 @@ export function classifyUpstreamFailure(error: unknown): UpstreamFailurePolicy {
           ? "account"
           : "provider";
   const retryAfterMs = typeof error.details.retryAfterMs === "number" ? error.details.retryAfterMs : undefined;
-  const retryable = error.code === "capability_unsupported" || error.code === "model_not_found" || error.code === "admission_unavailable" || error.code === "capacity_exhausted" || error.code === "accounts_unavailable" || error.code === "quota_exceeded" || error.code === "authentication_failed" || error.code === "proxy_auth_required" || error.status === 401 || error.status === 403 || error.status === 429 || (error.status >= 500 && error.status <= 504);
+  // `upstream_empty_completion` is listed explicitly even though its 502 status
+  // already lands in the 500..504 band: the code is what the attempt loop and
+  // the operator read, and a later status change must not silently make an
+  // empty stop terminal for the whole request.
+  const retryable = error.code === "capability_unsupported" || error.code === "model_not_found" || error.code === "admission_unavailable" || error.code === "capacity_exhausted" || error.code === "accounts_unavailable" || error.code === "quota_exceeded" || error.code === "authentication_failed" || error.code === "proxy_auth_required" || error.code === "upstream_empty_completion" || error.status === 401 || error.status === 403 || error.status === 429 || (error.status >= 500 && error.status <= 504);
   return {
     retryable,
     mutatesAccount: error.origin === "upstream" && scope === "account",

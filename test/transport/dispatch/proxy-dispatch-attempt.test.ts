@@ -404,6 +404,13 @@ describe("runAttemptLoop — failover accounting", () => {
     const openaiAdapter: ProviderAdapter = {
       provider_id: "openai",
       dispatch: async function* () {
+        // Answer text first: a bare `complete` terminal is an upstream empty
+        // completion and is rejected by the transport guard.
+        yield {
+          type: "content_delta",
+          sequence_number: 1,
+          content: { kind: "text", text: "ok" },
+        } as CanonicalEvent;
         yield terminalEvent(SUCCESS_USAGE);
       },
     };
@@ -884,8 +891,13 @@ describe("handleProviderProxyRequest — tenant compression settings", () => {
       dispatch: async function* (request) {
         captured = request;
         yield {
+          type: "content_delta",
+          sequence_number: 1,
+          content: { kind: "text", text: "ok" },
+        } as CanonicalEvent;
+        yield {
           type: "terminal",
-          sequence_number: 0,
+          sequence_number: 2,
           state: "complete",
           usage: {
             input_tokens: 5,

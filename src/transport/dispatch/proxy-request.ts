@@ -2,6 +2,7 @@ import { isBundledProviderId } from "../../providers/provider-registry";
 import type { ProviderId, ProviderAdapter } from "../../providers/provider-registry";
 import { GatewayError, explainGatewayError, publicGatewayErrorDetails, GATEWAY_ERROR_PREFIX } from "../gateway-error";
 import { classifyTerminalCategory } from "../failure-policy";
+import { assertUsableCompletion, emptyCompletionFailure, isUsableAssistantOutput } from "../empty-completion";
 import type { CanonicalEvent, UsageRecord } from "../canonical-model";
 import { resolveCredentialForAccount } from "../../providers/operations/provider-credential-service";
 import type { OAuthTokenRefresher } from "../../providers/authentication/oauth-refresh-service";
@@ -323,6 +324,13 @@ export async function handleProviderProxyRequest(
         );
         const recoverableResponsesPrelude = candidate.wire_family === "responses";
         let clientVisibleEvent = false;
+        // Empty-completion guard (streaming): set by the first event the client
+        // can act on — text, refusal, readable reasoning, an image, a tool
+        // call. A stream that ends `response.completed` without ever setting
+        // this is the upstream's "200 with nothing in it" shape and is turned
+        // into an error event instead of a clean stop the client has to guess
+        // about.
+        let usableStreamOutput = false;
         let preContentRetryCount = 0;
         const isClientVisibleEvent = (event: CanonicalEvent): boolean => {
           if (event.type === "tool_call_delta" || event.type === "tool_result") return true;
@@ -366,6 +374,21 @@ export async function handleProviderProxyRequest(
           } else if (event.type === "usage") {
             usage = event.usage;
           }
+          if (!usableStreamOutput && isUsableAssistantOutput(event)) usableStreamOutput = true;
+          // Empty-completion guard (streaming): decide BEFORE the terminal is
+          // encoded, so an empty `completed` never reaches the client as a
+          // clean stop. Throwing here routes into `emitStreamErrorAndClose`,
+          // which emits the typed error event and records the failure.
+          if (event.type === "terminal") {
+            const emptyCompletion = emptyCompletionFailure(event, {
+              surface: canonicalRequest.source_surface,
+              usable: usableStreamOutput,
+              upstreamRequestId: event.response_id ?? event.event_id,
+              outputTokens: event.usage?.output_tokens,
+              providerStopReason: event.provider_stop_reason,
+            });
+            if (emptyCompletion !== undefined) throw emptyCompletion;
+          }
           // A Responses prelude that carries no client-renderable content
           // (response_start, usage, extension deltas) is tracked so a provider
           // that closes before producing anything can be retried once. It is
@@ -406,6 +429,7 @@ export async function handleProviderProxyRequest(
           lastEventAtMs = undefined;
           sawUpstreamActivity = false;
           lastKeepaliveAtMs = 0;
+          usableStreamOutput = false;
           iterable = createUpstreamIterable();
           iterator = iterable[Symbol.asyncIterator]();
           state.upstreamDispatchStartedAtMs = Date.now();
@@ -804,6 +828,12 @@ export async function handleProviderProxyRequest(
       if (terminal === undefined) throw terminalFailure(undefined);
       const terminalError = terminalFailure(terminal);
       if (terminalError !== undefined) throw terminalError;
+      // Empty-completion guard (buffered): a 200 that decoded to a `completed`
+      // terminal with no text, no tool call and no readable reasoning is an
+      // upstream fault, not an answer. Throwing here routes the attempt back
+      // through `runAttemptLoop`, so the request fails over to the next
+      // account/model candidate instead of handing the client an empty stop.
+      assertUsableCompletion(events, { surface: canonicalRequest.source_surface });
       const usage =
         terminal.usage ??
         estimatedUsage(prepared.estimatedInputTokens, prepared.estimatedOutputTokens);

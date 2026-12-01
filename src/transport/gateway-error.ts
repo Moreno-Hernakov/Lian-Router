@@ -27,6 +27,7 @@ export type GatewayErrorCode =
   | "transport_unavailable"
   | "tunnel_setup_failed"
   | "platform_unavailable"
+  | "upstream_empty_completion"
   | "tenant_capacity_exhausted"
   | "tls_rejected"
   | "proxy_auth_required"
@@ -104,6 +105,8 @@ const PUBLIC_ERROR_DETAIL_KEYS = new Set([
   "providerId",
   "providerStatus",
   "providerScope",
+  "providerStopReason",
+  "outputTokens",
   "raw",
   "rateLimitScope",
   "reason",

@@ -47,6 +47,23 @@ function terminalUsage(sequenceNumber = 0): CanonicalEvent {
   };
 }
 
+/**
+ * A successful upstream turn: one answer delta then the terminal.
+ *
+ * The delta is load-bearing since the empty-completion guard landed — a bare
+ * `complete` terminal with no usable output is an upstream failure now, so a
+ * fixture that only yields the terminal would be asserting against a shape the
+ * transport deliberately rejects.
+ */
+function* successfulTurn(): Generator<CanonicalEvent> {
+  yield {
+    type: "content_delta",
+    sequence_number: 1,
+    content: { kind: "text", text: "ok" },
+  };
+  yield terminalUsage(2);
+}
+
 describe("handleProviderProxyRequest — dispatch rewrite", () => {
   beforeEach(() => clearConsoleSettingsCacheForTests());
   test("dispatches the resolved candidate's model, never the client's original alias", async () => {
@@ -108,7 +125,7 @@ describe("handleProviderProxyRequest — dispatch rewrite", () => {
       provider_id: "anthropic",
       dispatch: async function* (dispatchRequest) {
         capturedModel = dispatchRequest.model;
-        yield terminalUsage();
+        yield* successfulTurn();
       },
     };
 
@@ -209,7 +226,7 @@ describe("handleProviderProxyRequest — dispatch rewrite", () => {
     const adapter: ProviderAdapter = {
       provider_id: "anthropic",
       dispatch: async function* () {
-        yield terminalUsage();
+        yield* successfulTurn();
       },
     };
 
@@ -346,7 +363,7 @@ describe("handleProviderProxyRequest — dispatch rewrite", () => {
     const adapter: ProviderAdapter = {
       provider_id: "anthropic",
       dispatch: async function* () {
-        yield terminalUsage();
+        yield* successfulTurn();
       },
     };
 
@@ -457,7 +474,7 @@ describe("handleProviderProxyRequest — dispatch rewrite", () => {
     const adapter: ProviderAdapter = {
       provider_id: "anthropic",
       dispatch: async function* () {
-        yield terminalUsage();
+        yield* successfulTurn();
       },
     };
     let selectCount = 0;
@@ -575,14 +592,14 @@ describe("handleProviderProxyRequest — dispatch rewrite", () => {
         dispatchCount += 1;
         throw new Error("upstream 503");
         // eslint-disable-next-line no-unreachable
-        yield terminalUsage();
+        yield* successfulTurn();
       },
     };
     const openaiAdapter: ProviderAdapter = {
       provider_id: "openai",
       dispatch: async function* () {
         dispatchCount += 1;
-        yield terminalUsage();
+        yield* successfulTurn();
       },
     };
 
@@ -702,13 +719,13 @@ describe("handleProviderProxyRequest — dispatch rewrite", () => {
       dispatch: async function* () {
         throw new Error("upstream 503");
         // eslint-disable-next-line no-unreachable
-        yield terminalUsage();
+        yield* successfulTurn();
       },
     };
     const openaiAdapter: ProviderAdapter = {
       provider_id: "openai",
       dispatch: async function* () {
-        yield terminalUsage();
+        yield* successfulTurn();
       },
     };
 
@@ -1063,7 +1080,7 @@ describe("handleProviderProxyRequest — dispatch rewrite", () => {
     const adapter: ProviderAdapter = {
       provider_id: "anthropic",
       dispatch: async function* () {
-        yield terminalUsage();
+        yield* successfulTurn();
       },
     };
     let consoleSettingsCalls = 0;
@@ -1190,7 +1207,7 @@ describe("handleProviderProxyRequest — dispatch rewrite", () => {
     const adapter: ProviderAdapter = {
       provider_id: "anthropic",
       dispatch: async function* () {
-        yield terminalUsage();
+        yield* successfulTurn();
       },
     };
     let selectCount = 0;
@@ -1298,7 +1315,7 @@ describe("handleProviderProxyRequest — dispatch rewrite", () => {
       dispatch: async function* (_request, _candidate, context) {
         capturedCredentialKind = context.credential.credential_kind;
         capturedSecret = context.credential.secret;
-        yield terminalUsage();
+        yield* successfulTurn();
       },
     };
 
@@ -1343,6 +1360,8 @@ describe("handleProviderProxyRequest — lifecycle hardening", () => {
     onDispatch?: (context: Record<string, unknown>) => void;
     error?: GatewayError;
     midStreamError?: GatewayError;
+    /** Explicit upstream events, used instead of the default successful turn. */
+    events?: readonly CanonicalEvent[];
     deps?: Partial<ProviderProxyHandlerDeps>;
   }): {
     request: Request;
@@ -1429,7 +1448,11 @@ describe("handleProviderProxyRequest — lifecycle hardening", () => {
           } satisfies CanonicalEvent;
           throw options.midStreamError;
         }
-        yield terminalUsage();
+        if (options.events) {
+          for (const event of options.events) yield event;
+          return;
+        }
+        yield* successfulTurn();
       },
     };
     return {
@@ -1555,5 +1578,317 @@ describe("handleProviderProxyRequest — lifecycle hardening", () => {
       "prompt-cache-key": "cache-key",
     });
   });
+
+describe("handleProviderProxyRequest — empty-completion guard", () => {
+  const emptyCompletionTerminal: CanonicalEvent = {
+    type: "terminal",
+    sequence_number: 2,
+    state: "complete",
+    response_id: "resp_xingchi_empty",
+    provider_stop_reason: "completed",
+    usage: {
+      input_tokens: 42,
+      cached_input_tokens: 0,
+      cache_write_tokens: 0,
+      uncached_input_tokens: 42,
+      output_tokens: 1,
+      reasoning_tokens: 0,
+      estimated_cost: 0,
+    },
+  };
+
+  test("non-streaming: a completed turn with no usable output fails instead of relaying", async () => {
+    const { request, deps } = setup({
+      providerId: "openai",
+      accountId: "a1",
+      wireFamily: "responses",
+      surface: "responses",
+      events: [
+        // The measured xingchi shape: an assistant message whose only
+        // output_text is "" decodes to an empty text delta plus a terminal.
+        { type: "content_delta", sequence_number: 1, content: { kind: "text", text: "" } },
+        emptyCompletionTerminal,
+      ],
+    });
+    const failure = await handleProviderProxyRequest(request, deps).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(failure).toBeInstanceOf(GatewayError);
+    expect(failure).toMatchObject({
+      code: "upstream_empty_completion",
+      status: 502,
+      origin: "upstream",
+      details: {
+        upstreamStatus: 200,
+        upstreamRequestId: "resp_xingchi_empty",
+        outputTokens: 1,
+        providerStopReason: "completed",
+      },
+    });
+  });
+
+  test("non-streaming: a tool-call-only turn still succeeds", async () => {
+    const { request, deps } = setup({
+      providerId: "openai",
+      accountId: "a1",
+      wireFamily: "responses",
+      surface: "responses",
+      events: [
+        {
+          type: "tool_call_delta",
+          sequence_number: 1,
+          call_id: "call_a",
+          name: "printf",
+          arguments_delta: '{"text":"407"}',
+        },
+        emptyCompletionTerminal,
+      ],
+    });
+    const response = await handleProviderProxyRequest(request, deps);
+    expect(response.status).toBe(200);
+  });
+
+  test("non-streaming: a turn with text still succeeds", async () => {
+    const { request, deps } = setup({
+      providerId: "openai",
+      accountId: "a1",
+      wireFamily: "responses",
+      surface: "responses",
+      events: [
+        { type: "content_delta", sequence_number: 1, content: { kind: "text", text: "the answer" } },
+        emptyCompletionTerminal,
+      ],
+    });
+    const response = await handleProviderProxyRequest(request, deps);
+    expect(response.status).toBe(200);
+  });
+
+  test("non-streaming: reasoning with a readable summary counts as usable output", async () => {
+    const { request, deps } = setup({
+      providerId: "openai",
+      accountId: "a1",
+      wireFamily: "responses",
+      surface: "responses",
+      events: [
+        {
+          type: "content_delta",
+          sequence_number: 1,
+          content: { kind: "reasoning", payload: null, summary: "checked the ledger" },
+        },
+        emptyCompletionTerminal,
+      ],
+    });
+    const response = await handleProviderProxyRequest(request, deps);
+    expect(response.status).toBe(200);
+  });
+
+  test("non-streaming: a length-stopped turn with no text keeps its own handling", async () => {
+    const { request, deps } = setup({
+      providerId: "openai",
+      accountId: "a1",
+      wireFamily: "responses",
+      surface: "responses",
+      events: [
+        { type: "content_delta", sequence_number: 1, content: { kind: "text", text: "" } },
+        { ...emptyCompletionTerminal, stop_reason: "length", provider_stop_reason: "incomplete" },
+      ],
+    });
+    const response = await handleProviderProxyRequest(request, deps);
+    expect(response.status).toBe(200);
+  });
+
+  test("non-streaming: the empty stop fails over to the next candidate", async () => {
+    // Two candidates: the first answers with nothing usable, the second
+    // answers. The request must be served by the second, proving the empty
+    // completion is retryable rather than terminal.
+    clearConsoleSettingsCacheForTests();
+    const emptyCandidate = {
+      provider_id: "openai",
+      model_id: "model-1",
+      wire_family: "chat" as const,
+      endpoint: "/v1/chat/completions",
+      capability_profile: {},
+      provider_account_id: "account-a",
+    };
+    const goodCandidate = {
+      provider_id: "openai",
+      model_id: "model-2",
+      wire_family: "chat" as const,
+      endpoint: "/v1/chat/completions",
+      capability_profile: {},
+      provider_account_id: "account-b",
+    };
+    const canonicalRequest: CanonicalRequest = {
+      model: "fast",
+      messages: [],
+      generation_controls: {},
+      stream: false,
+      source_surface: "chat",
+    };
+    const preparedRequest: PreparedProxyRequest = {
+      canonicalRequest,
+      authorization,
+      candidate: emptyCandidate,
+      eligibleRouteCandidates: [emptyCandidate, goodCandidate],
+      plan: {
+        revision: 1,
+        candidates: [emptyCandidate, goodCandidate],
+        requested_model: "fast",
+        resolved_model: "model-1",
+        provider_id: "openai",
+      },
+      estimatedInputTokens: 10,
+      estimatedOutputTokens: 10,
+      deadlineMs: Date.now() + 60_000,
+      routingEngine: {
+        reserve: async () => ({ candidate: emptyCandidate }),
+        release: async () => {},
+      } as never,
+      admissionService: {
+        admit: async () => ({
+          reservationId: "lease-1",
+          apiKeyId: "key",
+          released: false,
+          commitUsage: async () => {},
+          release: async () => {},
+        }),
+      } as never,
+    };
+    const stateStore = new ProxyRequestStateStore();
+    const request = new Request("https://gateway.test/v1/chat/completions", { method: "POST" });
+    const state = stateStore.initialize(request, Date.now(), 60_000);
+    state.preparedRequest = preparedRequest;
+
+    const dispatchedModels: string[] = [];
+    const adapter: ProviderAdapter = {
+      provider_id: "openai",
+      dispatch: async function* (dispatchRequest) {
+        dispatchedModels.push(dispatchRequest.model);
+        if (dispatchRequest.model === "model-1") {
+          yield { type: "content_delta", sequence_number: 1, content: { kind: "text", text: "" } };
+          yield {
+            type: "terminal",
+            sequence_number: 2,
+            state: "complete",
+            stop_reason: "stop",
+            provider_stop_reason: "stop",
+            usage: {
+              input_tokens: 42,
+              cached_input_tokens: 0,
+              cache_write_tokens: 0,
+              uncached_input_tokens: 42,
+              output_tokens: 1,
+              reasoning_tokens: 0,
+              estimated_cost: 0,
+            },
+          };
+          return;
+        }
+        yield* successfulTurn();
+      },
+    };
+
+    const accountRows = [
+      { id: "account-a", providerId: "openai", credentialKind: "none", credentialCiphertext: null },
+      { id: "account-b", providerId: "openai", credentialKind: "none", credentialCiphertext: null },
+    ];
+    let selectCount = 0;
+    let accountIndex = 0;
+    const db = {
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            limit: async () => {
+              selectCount += 1;
+              if (selectCount === 1) return [];
+              const row = accountRows[accountIndex] ?? accountRows[accountRows.length - 1];
+              accountIndex += 1;
+              return [row];
+            },
+          }),
+        }),
+      }),
+    };
+
+    const response = await handleProviderProxyRequest(request, {
+      db: db as never,
+      providerAdapters: new Map([["openai", adapter]]),
+      stateStore,
+    });
+    expect(response.status).toBe(200);
+    expect(dispatchedModels).toEqual(["model-1", "model-2"]);
+  });
+
+  test("streaming: a completed stream with no usable delta emits an error event", async () => {
+    const { request, deps } = setup({
+      providerId: "openai",
+      accountId: "a1",
+      wireFamily: "responses",
+      surface: "responses",
+      stream: true,
+      events: [
+        { type: "response_start", sequence_number: 1, model: "model-1" },
+        {
+          type: "content_delta",
+          sequence_number: 2,
+          content: { kind: "text", text: "" },
+        },
+        { type: "terminal", sequence_number: 3, state: "complete", stop_reason: "stop" },
+      ],
+    });
+    const response = await handleProviderProxyRequest(request, deps);
+    expect(response.status).toBe(200);
+    const body = await response.text();
+    expect(body).toContain("upstream_empty_completion");
+    expect(body).not.toContain("response.completed");
+  });
+
+  test("streaming: a stream that emitted text completes cleanly", async () => {
+    const { request, deps } = setup({
+      providerId: "openai",
+      accountId: "a1",
+      wireFamily: "responses",
+      surface: "responses",
+      stream: true,
+      events: [
+        { type: "response_start", sequence_number: 1, model: "model-1" },
+        { type: "content_delta", sequence_number: 2, content: { kind: "text", text: "hi" } },
+        { type: "terminal", sequence_number: 3, state: "complete", stop_reason: "stop" },
+      ],
+    });
+    const response = await handleProviderProxyRequest(request, deps);
+    expect(response.status).toBe(200);
+    const body = await response.text();
+    expect(body).toContain("response.completed");
+    expect(body).not.toContain("upstream_empty_completion");
+  });
+
+  test("streaming: a tool-call-only stream completes cleanly", async () => {
+    const { request, deps } = setup({
+      providerId: "openai",
+      accountId: "a1",
+      wireFamily: "responses",
+      surface: "responses",
+      stream: true,
+      events: [
+        { type: "response_start", sequence_number: 1, model: "model-1" },
+        {
+          type: "tool_call_delta",
+          sequence_number: 2,
+          call_id: "call_a",
+          name: "printf",
+          arguments_delta: "{}",
+        },
+        { type: "terminal", sequence_number: 3, state: "complete", stop_reason: "tool_use" },
+      ],
+    });
+    const response = await handleProviderProxyRequest(request, deps);
+    expect(response.status).toBe(200);
+    const body = await response.text();
+    expect(body).toContain("response.completed");
+    expect(body).not.toContain("upstream_empty_completion");
+  });
+});
 });
 });

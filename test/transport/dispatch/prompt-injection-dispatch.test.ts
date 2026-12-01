@@ -167,6 +167,13 @@ describe("handleProviderProxyRequest — prompt injection", () => {
       provider_id: "anthropic",
       dispatch: async function* (dispatchRequest) {
         captured = dispatchRequest;
+        // A turn has to carry usable output: the transport rejects a bare
+        // `complete` terminal as an upstream empty completion.
+        yield {
+          type: "content_delta",
+          sequence_number: 1,
+          content: { kind: "text", text: "ok" },
+        } as CanonicalEvent;
         yield terminal();
       },
     };

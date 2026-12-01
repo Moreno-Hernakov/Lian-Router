@@ -303,6 +303,8 @@ function errorMessageFor(errorKind: string | undefined): string {
     proxy_unreachable: "network proxy was unreachable",
     proxy_auth_required: "network proxy rejected the credential",
     quota_exceeded: "upstream rate limit or quota was exceeded",
+    upstream_empty_completion:
+      "upstream reported completion with no text, tool call, or reasoning",
     authentication_failed: "upstream rejected the credential",
     capacity_exhausted: "upstream capacity was exhausted",
     model_not_found: "no route served this model",
