@@ -466,6 +466,30 @@ export function modelAbuseBannedError(): GatewayError {
 }
 
 /**
+ * The clause that names which gate rejected the model.
+ *
+ * Both an API-key allowlist miss and a routing miss arrive here as the same
+ * `model_not_found` code, so the message is the only place a client can learn
+ * which one it hit. `details.reason` is set by the producer: `model-not-allowed`
+ * / `model-denied` / `model-prefix-mismatch` come from the key's own policy,
+ * everything else (`no-route`, and any older producer) means routing found no
+ * candidate — typically a catalog or per-account catalog gap.
+ */
+function modelRejectionClause(model: string, reason: string | undefined): string {
+  switch (reason) {
+    case "model-not-allowed":
+    case "model-denied":
+      return `Model '${model}' is not in this API key's model allowlist.`;
+    case "model-prefix-mismatch":
+      return `Model '${model}' does not match this API key's required model prefix.`;
+    case "no-route":
+      return `Model '${model}' resolved to no routable target — the provider catalog or the per-account model catalog does not serve it. This is a gateway catalog issue, not an API-key restriction.`;
+    default:
+      return `Model '${model}' is not available to this API key.`;
+  }
+}
+
+/**
  * The message a rejected model request carries, with the escalating warning.
  *
  * An honest client that mistyped sees "Warning 1 of 10" and can correct
@@ -477,6 +501,7 @@ export function modelWarningMessage(
   model: string,
   outcome: ModelAbuseOutcome,
   limit: number,
+  reason?: string,
 ): string {
   const remaining = Math.max(0, limit - outcome.strikes);
   const tail =
@@ -485,7 +510,7 @@ export function modelWarningMessage(
       : remaining === 1
         ? "1 more invalid request will temporarily block this address."
         : `${remaining} more invalid requests will temporarily block this address.`;
-  return `Model '${model}' is not available to this API key. Warning ${outcome.strikes}/${limit} — ${tail} Use GET /v1/models to see the allowed models.`;
+  return `${modelRejectionClause(model, reason)} Warning ${outcome.strikes}/${limit} — ${tail} Use GET /v1/models to see the allowed models.`;
 }
 
 /**
@@ -503,10 +528,11 @@ export function withModelStrikeWarning(
   limit: number,
 ): GatewayError {
   const model = String(error.details.model ?? "");
+  const reason = typeof error.details.reason === "string" ? error.details.reason : undefined;
   return new GatewayError(
     error.code,
     error.status,
-    modelWarningMessage(model, outcome, limit),
+    modelWarningMessage(model, outcome, limit, reason),
     {
       ...error.details,
       strikes: outcome.strikes,

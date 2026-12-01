@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { fallbackRetryDelayMs, parseUpstreamBackoff, parseProviderResetDuration, parseAbsoluteResetTimestamp, classifyTerminalCategory, classifyUpstreamFailure, extractUpstreamMessage, isCandidateScopedPoolRefusal, upstreamProviderCode } from "../../src/transport/failure-policy";
+import { fallbackRetryDelayMs, parseUpstreamBackoff, parseProviderResetDuration, parseAbsoluteResetTimestamp, classifyTerminalCategory, classifyUpstreamFailure, extractUpstreamMessage, isCandidateScopedPoolRefusal, mapUpstreamHttpError, upstreamProviderCode } from "../../src/transport/failure-policy";
 import { GatewayError } from "../../src/transport/gateway-error";
 
 function withEnvironment<T>(name: string, value: string | undefined, run: () => T): T {
@@ -287,5 +287,48 @@ describe("classifyTerminalCategory", () => {
     expect(classifyTerminalCategory(new TypeError("cannot read properties of undefined"), new AbortController().signal)).toBe(
       "unknown_error",
     );
+  });
+});
+
+describe("mapUpstreamHttpError credential evidence", () => {
+  const respond = (status: number, body: unknown) =>
+    new Response(JSON.stringify(body), {
+      status,
+      headers: { "content-type": "application/json" },
+    });
+
+  /** `mapUpstreamHttpError` always throws; the thrown error is the sample. */
+  const captured = async (status: number, body: unknown) =>
+    await mapUpstreamHttpError(respond(status, body), "xingchi").then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+
+  test("a model-scoped 403 does not claim the credential was rejected", async () => {
+    // Regression: xingchi answers this for a Claude id on an OpenAI-group key.
+    // Reading it as credential evidence flipped a healthy account to
+    // `auth_invalidated`, which took gpt-6.1-sol out of rotation entirely and
+    // surfaced to the client as a 404 `model_not_found`.
+    const error = await captured(403, {
+      error: { code: "client_not_allowed", message: "本站 Claude 模型仅支持 Claude Code 客户端使用" },
+    });
+    expect(error).toBeInstanceOf(GatewayError);
+    expect((error as GatewayError).details.credentialEvidence).not.toBe(true);
+    expect(classifyUpstreamFailure(error).credentialEvidence).not.toBe(true);
+    expect(classifyUpstreamFailure(error).mutatesAccount).toBe(false);
+  });
+
+  test("a plain 403 still proves the credential is bad", async () => {
+    const error = await captured(403, {
+      error: { code: "invalid_api_key", message: "Incorrect API key provided" },
+    });
+    expect((error as GatewayError).details.credentialEvidence).toBe(true);
+    expect(classifyUpstreamFailure(error).credentialEvidence).toBe(true);
+    expect(classifyUpstreamFailure(error).mutatesAccount).toBe(true);
+  });
+
+  test("a 401 stays credential evidence regardless of code", async () => {
+    const error = await captured(401, { error: { code: "client_not_allowed", message: "nope" } });
+    expect((error as GatewayError).details.credentialEvidence).toBe(true);
   });
 });

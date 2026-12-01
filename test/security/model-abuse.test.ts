@@ -168,6 +168,57 @@ describe("model-abuse rejection surface", () => {
     expect(message).toContain("1 more invalid request");
   });
 
+  test("the warning names the allowlist gate when the key's policy rejected the model", () => {
+    const message = modelWarningMessage(
+      "gpt-nope",
+      { banned: false, strikes: 1, bannedNow: false },
+      10,
+      "model-not-allowed",
+    );
+    expect(message).toContain("not in this API key's model allowlist");
+    expect(message).not.toContain("is not available to this API key");
+    expect(message).toContain("Warning 1/10");
+  });
+
+  test("the warning names the catalog gate when routing found no candidate", () => {
+    const message = modelWarningMessage(
+      "xingchi/gpt-6.1-sol",
+      { banned: false, strikes: 3, bannedNow: false },
+      10,
+      "no-route",
+    );
+    expect(message).toContain("resolved to no routable target");
+    expect(message).toContain("not an API-key restriction");
+    expect(message).not.toContain("is not available to this API key");
+    expect(message).toContain("Warning 3/10");
+  });
+
+  test("re-throwing passes the producer's reason through so the cause survives the strike wrapper", () => {
+    const routed = new GatewayError("model_not_found", 404, "Model 'x' not found", {
+      model: "x",
+      reason: "no-route",
+    });
+    const warnedRoute = withModelStrikeWarning(
+      routed,
+      { banned: false, strikes: 1, bannedNow: false },
+      10,
+    );
+    expect(warnedRoute.details.reason).toBe("no-route");
+    expect(warnedRoute.message).toContain("resolved to no routable target");
+
+    const keyed = new GatewayError("model_not_found", 404, "model is not allowed", {
+      model: "x",
+      reason: "model-not-allowed",
+    });
+    const warnedKey = withModelStrikeWarning(
+      keyed,
+      { banned: false, strikes: 1, bannedNow: false },
+      10,
+    );
+    expect(warnedKey.message).toContain("allowlist");
+    expect(warnedKey.message).not.toEqual(warnedRoute.message);
+  });
+
   test("re-throwing a rejection keeps the code and status, and adds the count", () => {
     const original = new GatewayError("model_not_found", 404, "model is not allowed", {
       model: "gpt-nope",

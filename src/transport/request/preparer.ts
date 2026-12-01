@@ -355,7 +355,7 @@ export class ProxyRequestPreparer {
         "model_not_found",
         404,
         "model does not match the key's required prefix",
-        { model: request.model, required_prefix: authorization.modelPrefix },
+        { model: request.model, required_prefix: authorization.modelPrefix, reason: "model-prefix-mismatch" },
       );
     if (
       !isModelAllowed(authorization.snapshot, request.model) &&
@@ -363,6 +363,7 @@ export class ProxyRequestPreparer {
     ) {
       throw new GatewayError("model_not_found", 404, "model is not allowed for this API key", {
         model: request.model,
+        reason: "model-not-allowed",
       });
     }
     // Capability-aware routing: derive requirements BEFORE planning so the
@@ -511,7 +512,7 @@ export class ProxyRequestPreparer {
         "model_not_found",
         404,
         "model does not match the key's required prefix",
-        { model: input.model, required_prefix: input.authorization.modelPrefix },
+        { model: input.model, required_prefix: input.authorization.modelPrefix, reason: "model-prefix-mismatch" },
       );
     // Responses compaction runs exclusively on Codex, so a key whose provider
     // policy excludes Codex can never be served. Reject before planning: the

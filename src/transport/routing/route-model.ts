@@ -241,6 +241,11 @@ export function modelNotFoundError(requested: string, resolved: readonly string[
     `Model '${requested}'${targets.length > 0 ? ` (resolved to ${hint})` : ""} not found`,
     {
       model: requested,
+      // Every 404 `model_not_found` used to look identical to the API key's
+      // allowlist miss on the wire. This reason names the routing side so the
+      // strike warning can say which gate dropped the model instead of
+      // blaming the client's key for a catalog gap.
+      reason: "no-route",
       ...(targets.length > 0 ? { resolved_models: targets } : {}),
     },
   );

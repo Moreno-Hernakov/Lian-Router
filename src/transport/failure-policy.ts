@@ -409,6 +409,20 @@ const CAPACITY_SCOPE_IDENTIFIERS: Readonly<Record<string, true>> = {
 const EGRESS_SCOPED_PROVIDER_IDS: Readonly<Record<string, true>> = { opencodeft: true };
 
 /**
+ * Provider codes that deny a MODEL, not the credential presenting it.
+ *
+ * `xingchi` answers a Claude id from an OpenAI-group key with
+ * `403 {"error":{"code":"client_not_allowed","message":"本站 Claude 模型仅支持
+ * Claude Code 客户端使用"}}`. The key is valid; that model id is simply not in
+ * this key's group. Reading the 403 as credential evidence flipped a healthy
+ * account to `auth_invalidated`, which removed every model the account DID
+ * serve from rotation — one refused model id became a provider-wide outage
+ * and a client-visible 404. A code in this table therefore reports the failure
+ * without credential evidence: only the (account, model) pair is refused.
+ */
+const MODEL_SCOPED_DENIAL_CODES: Readonly<Record<string, true>> = { client_not_allowed: true };
+
+/**
  * Whether this provider's quota is keyed on the source address rather than a
  * credential.
  *
@@ -610,6 +624,15 @@ export async function mapUpstreamHttpError(
     response.status === 429 &&
     rateLimitScope === "network" &&
     identifiers.includes(FREE_TIER_GATE_IDENTIFIER);
+  // A 403 is normally proof the credential itself was rejected. When the
+  // provider's own code names a model-scoped denial, it is proof of the
+  // opposite: the key is fine and this model id is not in its group. Reporting
+  // it as credential evidence would park the account and take every model it
+  // really serves out of rotation.
+  const modelScopedDenial =
+    response.status === 403 &&
+    providerCode !== undefined &&
+    Object.hasOwn(MODEL_SCOPED_DENIAL_CODES, providerCode.trim().toLowerCase());
   throw new GatewayError(code, status, message, {
     providerId,
     providerStatus: response.status,
@@ -619,7 +642,9 @@ export async function mapUpstreamHttpError(
     ...(retryAfterMs === null || retryAfterMs === undefined ? {} : { retryAfterMs }),
     ...(response.status === 429 ? { rateLimitScope } : {}),
     ...(freeTierAllowanceExhausted ? { freeTierAllowanceExhausted: true } : {}),
-    ...(response.status === 401 || response.status === 403 ? { credentialEvidence: true } : {}),
+    ...(response.status === 401 || (response.status === 403 && !modelScopedDenial)
+      ? { credentialEvidence: true }
+      : {}),
   }, response.status === 407 ? "network" : "upstream");
 }
 
