@@ -58,6 +58,8 @@ CREATE TABLE "provider_accounts" (
   "cooldown_until" timestamptz,
   "last_recovered_at" timestamptz,
   "model_cooldowns" jsonb DEFAULT '{}'::jsonb NOT NULL,
+  "model_catalog" jsonb DEFAULT '[]'::jsonb NOT NULL,
+  "system_prompt" text,
   "max_inflight" integer,
   "network_pool_id" uuid,
   "bypass_proxy" boolean DEFAULT false NOT NULL,

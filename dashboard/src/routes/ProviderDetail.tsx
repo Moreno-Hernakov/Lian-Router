@@ -4,6 +4,7 @@ import {
   ExternalLink,
   FlaskConical,
   KeyRound,
+  Layers,
   Pencil,
   LockOpen,
   PackageX,
@@ -28,11 +29,13 @@ import { Stack } from "../components/ui/stack";
 import {
   useProbeAllProviderAccounts,
   useProviderAccounts,
+  useProviderModelGroups,
   useProviderModels,
   useProviders,
   useStartOAuthAuthorize,
   useStartAutoClawAuthorize,
   useStartOAuthLoopback,
+  useSyncAccountModels,
   useSyncProviderModels,
   useUpdateGlobalProvider,
 } from "../lib/hooks/providers";
@@ -58,6 +61,7 @@ import {
 } from "./provider-detail/XingchiBalanceCard";
 import { AutoClawTokenDialog } from "./provider-detail/AutoClawTokenDialog";
 import { AddModelModal, ModelGrid } from "./provider-detail/Models";
+import { ModelGroupsDialog } from "./provider-detail/ModelGroupsDialog";
 import { ClaimPlansCard, supportsPlanClaims } from "./provider-detail/ClaimPlansCard";
 
 export default function ProviderDetail(): ReactNode {
@@ -70,7 +74,12 @@ export default function ProviderDetail(): ReactNode {
   const modelsQuery = useProviderModels(id);
   const accountsQuery = useProviderAccounts(id);
   const syncModels = useSyncProviderModels();
+  const syncAccountModels = useSyncAccountModels();
   const [bulkDeleting, setBulkDeleting] = useState(false);
+  const [groupsOpen, setGroupsOpen] = useState(false);
+  // Loaded only while the dialog is open: the groups view is a diagnostic, not
+  // part of the page's first paint.
+  const modelGroupsQuery = useProviderModelGroups(id, groupsOpen && supportsXingchiBalance(id));
   const probeAllAccounts = useProbeAllProviderAccounts();
   const updateGlobalProvider = useUpdateGlobalProvider();
   const startAuthorize = useStartOAuthAuthorize();
@@ -581,6 +590,17 @@ export default function ProviderDetail(): ReactNode {
           icon={<Boxes size={16} />}
           action={
             <Inline gap="6px" style={{ flexWrap: "wrap" }}>
+              {supportsXingchiBalance(id) ? (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  icon={<Layers size={13} />}
+                  onClick={() => setGroupsOpen(true)}
+                  title="Show the model groups inferred from each key's catalog"
+                >
+                  Groups
+                </Button>
+              ) : null}
               {provider?.supportsModelDiscovery !== false ? (
                 <Button
                   variant="secondary"
@@ -684,6 +704,19 @@ export default function ProviderDetail(): ReactNode {
       {addModelOpen && (
         <AddModelModal providerId={id} provider={provider} onClose={() => setAddModelOpen(false)} />
       )}
+      {supportsXingchiBalance(id) ? (
+        <ModelGroupsDialog
+          open={groupsOpen}
+          groups={modelGroupsQuery.data?.groups ?? []}
+          pending={modelGroupsQuery.isPending}
+          error={modelGroupsQuery.isError ? modelGroupsQuery.error : null}
+          syncingAccountId={
+            syncAccountModels.isPending ? (syncAccountModels.variables?.accountId ?? null) : null
+          }
+          onSyncAccount={(accountId) => syncAccountModels.mutate({ providerId: id, accountId })}
+          onClose={() => setGroupsOpen(false)}
+        />
+      ) : null}
       <ConfirmDialog
         open={deleteTarget !== null}
         onClose={() => {

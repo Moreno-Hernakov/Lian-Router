@@ -1001,6 +1001,12 @@ function makeModelStore(): {
     async syncModels() {
       return { synced: 0 };
     },
+    async syncAccountModels() {
+      return { synced: 0 };
+    },
+    async listModelGroups(_tenantId: string, providerId: string) {
+      return { providerId, groups: [] };
+    },
     async listAccounts() {
       return [];
     },

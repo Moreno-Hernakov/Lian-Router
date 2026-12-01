@@ -165,6 +165,28 @@ export const providerAccounts = pgTable("provider_accounts", {
   cooldownUntil: timestamp("cooldown_until", { withTimezone: true }),
   lastRecoveredAt: timestamp("last_recovered_at", { withTimezone: true }),
   modelCooldowns: jsonb("model_cooldowns").notNull().default({}),
+  /**
+   * The model ids this credential's vendor key can actually serve, as
+   * `[{ modelId, endpointPath, wireFamily, syncedAt }]`.
+   *
+   * Per account, not per provider, because a vendor can sell several keys under
+   * one login and each key belongs to a group that serves a different model
+   * set. Routing uses this as an eligibility gate so a request is never dialed
+   * on a key whose group does not carry the model. An **empty** array means
+   * "never synced" and keeps the account eligible for every provider model, so
+   * an upgrade does not silently take existing accounts out of rotation.
+   */
+  modelCatalog: jsonb("model_catalog").notNull().default([]),
+  /**
+   * Text prepended to every request this account serves, as a canonical
+   * `system` part. Null inherits the provider-level prompt.
+   *
+   * Exists per account because an upstream gate can be credential-specific:
+   * xingchi's Claude group refuses a request whose system prompt does not
+   * identify as the Claude Code client, while its OpenAI group does not care.
+   * A provider-wide prompt would corrupt the other group's requests.
+   */
+  systemPrompt: text("system_prompt"),
   /** Per-account ceiling; null inherits provider routing, whose null means unlimited. */
   maxInflight: integer("max_inflight"),
   /**

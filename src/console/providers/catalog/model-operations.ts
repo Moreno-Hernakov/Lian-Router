@@ -135,6 +135,26 @@ export function createModelCatalogOperations(config: ProviderCatalogConfig) {
         await config.snapshotInvalidator?.invalidate();
         return result;
       }
+      /** Syncs one account's key, so keys in different vendor groups stay honest. */,
+    async syncAccountModels(
+        access: AccessDecision | undefined,
+        providerId: string,
+        accountId: string,
+      ): Promise<{ synced: number }> {
+        requireScope(access, "platform:admin");
+        const a = requireTenantAnyScope(access, MODEL_READ_SCOPES);
+        const result = await config.store.syncAccountModels(a.tenantId, providerId, accountId);
+        await config.snapshotInvalidator?.invalidate();
+        return result;
+      }
+      /** Inferred model groups per account catalog; the vendor exposes no group field. */,
+    async listModelGroups(
+        access: AccessDecision | undefined,
+        providerId: string,
+      ) {
+        const a = requireTenantAnyScope(access, MODEL_READ_SCOPES);
+        return config.store.listModelGroups(a.tenantId, providerId);
+      }
       /** Manually registers additional model ids on an existing provider (tenant-bound, no upstream call). */,
     async registerModels(
         access: AccessDecision | undefined,

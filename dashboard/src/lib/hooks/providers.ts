@@ -3,7 +3,7 @@ import type { ApiErrorShape } from "../api";
 // Console-owned device-poll DTO; token material remains provider-internal.
 import type { AccountHealthEventRecord, ByokConnectionTestRequest, ByokConnectionTestResult, CreateProviderAccountRequest, CreateProviderRequest, OAuthDevicePollResponse as OAuthDevicePollResult, ProbeAllAccountsResult, ProbeModelRequest, ProbeModelResult, ProviderAccountResponse, ProviderAccountsExportResponse, ProviderResponse, SetModelEnabledRequest, UpdateProviderAccountRequest, UpdateProviderRequest } from "../contracts";
 import { queryKeys } from "../query-keys";
-import { QUERY_OPTIONS, assertModels, assertProviderDetail, assertProviders, invalidResponse, querySignal } from "./common";
+import { QUERY_OPTIONS, assertModelGroups, assertModels, assertProviderDetail, assertProviders, invalidResponse, querySignal } from "./common";
 import { getErrorMessage } from "../helpers";
 import { toast } from "../toast";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -739,6 +739,56 @@ export function useSyncProviderModels() {
       ),
     onSuccess: async (_result, providerId) => {
       await queryClient.invalidateQueries({ queryKey: queryKeys.providers.models(providerId) });
+    },
+  });
+}
+
+/**
+ * Infers the vendor groups from the per-account model catalogs.
+ *
+ * The vendor exposes no group field; the server buckets accounts by the model
+ * family their own `/v1/models` answer implies. Disabled until a provider is
+ * selected so the modal never requests a groups list it cannot show.
+ */
+export function useProviderModelGroups(providerId: string | undefined, enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.providers.modelGroups(providerId),
+    queryFn: (context) => {
+      if (!providerId)
+        throw { status: 400, code: "invalid_request", message: "Provider is required" } satisfies ApiErrorShape;
+      return consoleRequest<unknown>(
+        `/providers/${encodeURIComponent(providerId)}/model-groups`,
+        { signal: querySignal(context) },
+      ).then(assertModelGroups);
+    },
+    ...QUERY_OPTIONS,
+    enabled: Boolean(providerId) && enabled,
+  });
+}
+
+/** Re-syncs exactly one account's key, leaving sibling catalogs untouched. */
+export function useSyncAccountModels() {
+  const queryClient = useQueryClient();
+  return useMutation<
+    { synced: number },
+    ApiErrorShape,
+    { providerId: string; accountId: string }
+  >({
+    mutationFn: ({ providerId, accountId }) =>
+      consoleRequest<{ synced: number }>(
+        `/providers/${encodeURIComponent(providerId)}/accounts/${encodeURIComponent(accountId)}/models/sync`,
+        { method: "POST", body: "{}" },
+      ),
+    onSuccess: async (result, { providerId }) => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.providers.models(providerId) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.providers.modelGroups(providerId) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.providers.accounts(providerId) }),
+      ]);
+      toast.success("Account models synced", `${result.synced} model route(s) refreshed`);
+    },
+    onError: (error) => {
+      toast.error("Failed to sync account models", getErrorMessage(error));
     },
   });
 }

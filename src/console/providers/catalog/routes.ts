@@ -112,6 +112,8 @@ const updateAccountBody = t.Object({
   maxInflight: accountMaxInflightBody,
   networkPoolId: t.Optional(t.Nullable(t.String())),
   bypassProxy: t.Optional(t.Boolean()),
+  // Null clears the override and returns the account to the provider prompt.
+  systemPrompt: t.Optional(t.Nullable(t.String())),
 });
 const registerModelsBody = t.Object({
   modelIds: t.Array(t.String()),
@@ -366,6 +368,16 @@ export function createProviderCatalogRoutes(config: ProviderCatalogConfig): Elys
         params.accountId,
       );
       return recovered;
+})
+    .get("/:providerId/model-groups", async ({ request, params }) => {
+      return await modelFactory.listModelGroups(config.accessResolver(request), params.providerId);
+})
+    .post("/:providerId/accounts/:accountId/models/sync", async ({ request, params }) => {
+      return await modelFactory.syncAccountModels(
+        config.accessResolver(request),
+        params.providerId,
+        params.accountId,
+      );
 })
     .post(
       "/:providerId/accounts/export",

@@ -466,6 +466,11 @@ export interface UpdateProviderAccountRequest {
   networkPoolId?: string | null;
   /** true pins this account to direct egress and clears any pool binding. */
   bypassProxy?: boolean;
+  /**
+   * Prompt this credential needs prepended to every request it serves.
+   * null inherits the provider-level prompt.
+   */
+  systemPrompt?: string | null;
 }
 export interface ProviderAccountTokenUsage {
   readonly requests: number;
@@ -513,6 +518,47 @@ export interface ProviderAccountResponse {
   modelCooldowns?: Readonly<Record<string, string>>;
   lastRecoveredAt?: string;
   createdAt: string;
+  /**
+   * Model ids this credential's vendor key answered for on its last sync.
+   * Empty means "never synced", which routing reads as "serves everything the
+   * provider lists" — not as "serves nothing".
+   */
+  modelIds?: readonly string[];
+  /** Per-account prompt override; null/absent inherits the provider prompt. */
+  systemPrompt?: string | null;
+}
+
+/**
+ * One inferred model group.
+ *
+ * The vendor exposes **no** group field: `/v1/models` per key is the only
+ * signal. The group name is therefore inferred from the model ids a key
+ * answered for (see `inferModelGroup`), never claimed as vendor metadata.
+ */
+export type ModelGroupName = "openai" | "anthropic" | "google" | "mixed" | "unknown";
+
+/** One account inside a group, with the ids it can serve. */
+export interface ModelGroupAccount {
+  readonly id: string;
+  readonly label: string;
+  readonly email: string | null;
+  readonly modelIds: readonly string[];
+}
+
+/** The console's projection of one inferred group. */
+export interface ModelGroup {
+  readonly group: ModelGroupName;
+  readonly label: string;
+  /** Union of every member account's catalog. */
+  readonly modelIds: readonly string[];
+  readonly accounts: readonly ModelGroupAccount[];
+  /** Number of credentials that can serve this group's models. */
+  readonly keyCount: number;
+}
+
+export interface ModelGroupsResponse {
+  readonly providerId: string;
+  readonly groups: readonly ModelGroup[];
 }
 /**
  * Plaintext export of one account, including the decrypted credential.
@@ -666,6 +712,14 @@ export interface ProviderCatalogStore {
     limits?: { readonly contextLimit?: number; readonly outputLimit?: number },
   ): Promise<void>;
   syncModels(tenantId: string, providerId: string): Promise<{ synced: number }>;
+  /** Syncs one account's key only; records that credential's own model slice. */
+  syncAccountModels(
+    tenantId: string,
+    providerId: string,
+    accountId: string,
+  ): Promise<{ synced: number }>;
+  /** Groups accounts by the model family their per-key catalogs imply. */
+  listModelGroups(tenantId: string, providerId: string): Promise<ModelGroupsResponse>;
   listAccounts(tenantId: string, providerId: string): Promise<readonly ProviderAccountResponse[]>;
   listAllAccounts(tenantId: string): Promise<readonly ProviderAccountResponse[]>;
   createAccount(

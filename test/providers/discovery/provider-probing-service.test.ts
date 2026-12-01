@@ -36,7 +36,7 @@ function probingDb(options: {
             table === providers
               ? [{ requiresAccount: options.requiresAccount ?? true }]
               : table === providerAccounts
-                ? options.accounts
+                ? options.accounts.map((account) => ({ providerId: "custom", ...account }))
                 : [];
           return Object.assign(Promise.resolve(rows), {
             limit: async (_n?: number) => rows,
@@ -47,6 +47,10 @@ function probingDb(options: {
     // `persistDiscoveredModels` prunes superseded discovered rows after a sync;
     // a mock without `delete` would fail every sync test.
     delete: (_table: unknown) => ({ where: async () => [] as unknown[] }),
+    // Per-account discovery records the credential's own model slice.
+    update: (_table: unknown) => ({
+      set: (_values: unknown) => ({ where: async () => [] as unknown[] }),
+    }),
   };
 }
 
@@ -276,12 +280,19 @@ describe("ProviderProbingService discovery hardening", () => {
                 : table === providerAccounts
                   ? [restricted, healthy]
                   : [];
+            const columnsRecord =
+              _columns !== null && typeof _columns === "object" ? _columns : {};
             return Object.assign(Promise.resolve(rows), {
               // Credential resolution asks for one row by id; the mock cannot
               // read the SQL condition, so it hands out the restricted row
-              // first and the healthy one on the next attempt.
+              // first and the healthy one on the next attempt. The system-prompt
+              // lookup selects a different column and must not consume a turn.
               limit: async (_n?: number) =>
-                table === providerAccounts ? [rows[credentialLoads++ % rows.length]] : rows,
+                table === providerAccounts
+                  ? "systemPrompt" in columnsRecord
+                    ? [{ id: "prompt-only", systemPrompt: null }]
+                    : [rows[credentialLoads++ % rows.length]]
+                  : rows,
             });
           },
         }),
@@ -1533,27 +1544,41 @@ describe("BYOK sync respects the provider's own wire contract", () => {
   }) {
     const inserted: unknown[] = [];
     const deletes: unknown[] = [];
+    // The per-account catalog the service writes; prune reads it back, so the
+    // mock has to remember what the update carried.
+    let accountCatalog: unknown = [];
     return {
       inserted,
       deletes,
       db: {
-        select: (_columns?: unknown) => ({
+        select: (columns?: unknown) => ({
           from: (table: unknown) => ({
             where: (_condition?: unknown) => {
+              const selectsRowId =
+                columns !== null && typeof columns === "object" && "id" in columns;
+              const selectsCatalog =
+                columns !== null && typeof columns === "object" && "catalog" in columns;
               const rows =
                 table === providers
                   ? [providerRow]
                   : table === providerAccounts
-                    ? [
-                        {
-                          id: "acct-1",
-                          tenantId: "tenant-1",
-                          status: "active",
-                          cooldownUntil: null,
-                          credentialCiphertext: encryptCredential("sk-test"),
-                        },
-                      ]
-                    : [];
+                    ? selectsCatalog
+                      ? [{ catalog: accountCatalog }]
+                      : [
+                          {
+                            id: "acct-1",
+                            providerId: "custom",
+                            tenantId: "tenant-1",
+                            status: "active",
+                            cooldownUntil: null,
+                            credentialCiphertext: encryptCredential("sk-test"),
+                          },
+                        ]
+                    : table === models && selectsRowId
+                      ? // The stale row a corrected-wire sync must prune; the
+                        // manual-id query selects `modelId` only and stays empty.
+                        [{ id: "row-stale", modelId: "lfm-2.5-2.6b", endpointPath: "/responses" }]
+                      : [];
               return Object.assign(Promise.resolve(rows), {
                 limit: async (_n?: number) => rows,
               });
@@ -1564,6 +1589,14 @@ describe("BYOK sync respects the provider's own wire contract", () => {
           values: (values: unknown) => {
             inserted.push(...(Array.isArray(values) ? values : [values]));
             return { onConflictDoUpdate: async () => [] as unknown[] };
+          },
+        }),
+        update: (_table: unknown) => ({
+          set: (values: unknown) => {
+            if (values !== null && typeof values === "object" && "modelCatalog" in values) {
+              accountCatalog = values.modelCatalog;
+            }
+            return { where: async () => [] as unknown[] };
           },
         }),
         delete: (table: unknown) => ({

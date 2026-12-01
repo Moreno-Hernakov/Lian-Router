@@ -222,6 +222,27 @@ export type ProbeAccountSelection =
 const PROBE_ACCOUNT_ATTEMPTS = 12;
 
 /**
+ * The prompt this account's credential needs prepended to a request.
+ *
+ * Null/empty inherits the provider prompt, which the probe does not otherwise
+ * read — a probe must reproduce live dispatch, and live dispatch stamps the
+ * account override before sending. Without this, a group gated on a client
+ * fingerprint (xingchi's Claude models) reports a 403 that only the probe sees.
+ */
+export async function loadAccountSystemPrompt(
+  db: LianRouterDatabase,
+  accountId: string,
+): Promise<string | undefined> {
+  const rows = await db
+    .select({ systemPrompt: providerAccounts.systemPrompt })
+    .from(providerAccounts)
+    .where(eq(providerAccounts.id, accountId))
+    .limit(1);
+  const value = rows[0]?.systemPrompt;
+  return typeof value === "string" && value.trim().length > 0 ? value : undefined;
+}
+
+/**
  * Phase 2 — pick the accounts the probe runs as. Snapshot-equivalent health
  * filtering: disabled accounts and live cooldowns never route, so probes must
  * not select them either. Tenant-owned accounts win over shared global ones.

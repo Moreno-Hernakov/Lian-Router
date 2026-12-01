@@ -181,6 +181,117 @@ function XingchiAccountRow({
 }
 
 /**
+ * Vendor login a row belongs to.
+ *
+ * Two keys bought under one vendor account share `account_email` once their
+ * sessions are linked, and the operator thinks in logins: one balance, one
+ * check-in. A row with no email falls back to a label shaped like an address
+ * (the link dialog accepts one), and otherwise stays its own group so
+ * unrelated keys are never merged on a guess.
+ */
+function vendorKeyOf(account: XingchiAccountBalance): string | null {
+  if (account.email !== null && account.email.trim().length > 0) {
+    return account.email.trim().toLowerCase();
+  }
+  const label = account.label?.trim() ?? "";
+  if (label.includes("@")) return label.toLowerCase();
+  return account.providerAccountId;
+}
+
+/** Buckets rows by vendor login, preserving catalog order. */
+function groupByVendor(
+  accounts: readonly XingchiAccountBalance[],
+): ReadonlyArray<readonly XingchiAccountBalance[]> {
+  const groups: XingchiAccountBalance[][] = [];
+  const index = new Map<string, number>();
+  for (const account of accounts) {
+    const key = vendorKeyOf(account);
+    if (key !== null && index.has(key)) {
+      groups[index.get(key)!]!.push(account);
+      continue;
+    }
+    if (key !== null) index.set(key, groups.length);
+    groups.push([account]);
+  }
+  return groups;
+}
+
+/**
+ * One vendor login: the balance row plus every key registered under it.
+ *
+ * Two API keys on one login used to render as two accounts, which disagreed
+ * with the Accounts card and made the shared balance look doubled. The header
+ * keeps the single balance/check-in/stats/link controls; the nested lines name
+ * each key so the operator can tell which one serves which group.
+ */
+function XingchiVendorGroup({
+  accounts,
+  busyEmail,
+  onCheckin,
+  onStats,
+  onLink,
+}: {
+  readonly accounts: readonly XingchiAccountBalance[];
+  readonly busyEmail: string | null | undefined;
+  readonly onCheckin: (email: string) => void;
+  readonly onStats: (account: XingchiAccountBalance) => void;
+  readonly onLink: (account: XingchiAccountBalance) => void;
+}): ReactNode {
+  const primary = accounts[0]!;
+  const keys = accounts.slice(1);
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+      <XingchiAccountRow
+        account={primary}
+        busy={busyEmail === primary.email}
+        onCheckin={onCheckin}
+        onStats={onStats}
+        onLink={onLink}
+      />
+      {keys.length > 0 ? (
+        <div
+          style={{
+            display: "flex",
+            flexDirection: "column",
+            gap: "3px",
+            paddingLeft: "12px",
+            borderLeft: "1px solid var(--border)",
+            marginLeft: "12px",
+          }}
+        >
+          <span style={{ fontSize: "11px", color: "var(--text-tertiary)" }}>
+            {accounts.length} keys share this vendor account
+          </span>
+          {keys.map((key) => (
+            <Inline
+              key={key.providerAccountId ?? key.label ?? "xingchi-key"}
+              gap="6px"
+              style={{ justifyContent: "space-between" }}
+            >
+              <span style={{ fontSize: "12px", color: "var(--text-secondary)", minWidth: 0 }}>
+                {key.label}
+              </span>
+              <Inline gap="6px">
+                {key.auth === "api_key_only" ? <Badge tone="warn">no session</Badge> : null}
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  icon={<Link2 size={12} />}
+                  onClick={() => onLink(key)}
+                  title={`Link the vendor dashboard session for ${key.label}`}
+                >
+                  Link
+                </Button>
+              </Inline>
+            </Inline>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/**
  * Vendor sessions with no provider account claiming them.
  *
  * Collapsed by default and collapsed again on every load: the default view has
@@ -426,11 +537,11 @@ export function XingchiBalanceCard({ providerId }: { readonly providerId: string
               </p>
             ) : (
               <div style={{ display: "grid", gap: "8px" }}>
-                {accounts.map((account) => (
-                  <XingchiAccountRow
-                    key={account.providerAccountId ?? account.email ?? "xingchi-row"}
-                    account={account}
-                    busy={checkin.isPending && checkin.variables?.email === account.email}
+                {groupByVendor(accounts).map((group) => (
+                  <XingchiVendorGroup
+                    key={vendorKeyOf(group[0]!) ?? group[0]!.providerAccountId ?? "xingchi-row"}
+                    accounts={group}
+                    busyEmail={checkin.isPending ? checkin.variables?.email : undefined}
                     onCheckin={runCheckin}
                     onStats={setStatsAccount}
                     onLink={setLinkAccount}

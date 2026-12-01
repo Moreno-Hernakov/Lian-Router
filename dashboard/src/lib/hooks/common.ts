@@ -9,6 +9,7 @@ import type {
   ModelAliasRow,
   ModelCatalogEntry,
   ModelComboRow,
+  ModelGroupsResponse,
   NetworkPoolResponse,
   PoolStrategySetting,
   ProviderResponse,
@@ -276,6 +277,13 @@ export function assertModels(value: unknown): ModelCatalogEntry[] {
     }
     return model as unknown as ModelCatalogEntry;
   });
+}
+
+export function assertModelGroups(value: unknown): ModelGroupsResponse {
+  if (!isRecord(value) || typeof value.providerId !== "string" || !Array.isArray(value.groups)) {
+    throw invalidResponse("Invalid model groups response");
+  }
+  return value as unknown as ModelGroupsResponse;
 }
 
 export function assertModelAliases(value: unknown): ModelAliasRow[] {
