@@ -41,9 +41,16 @@ describe("consoleRequest", () => {
     interface CookieJarStub {
       cookie: string;
     }
-    const testScope: { document?: CookieJarStub } = globalThis;
-    const previousDocument = testScope.document;
-    testScope.document = { cookie: "session_token=abc; csrf_token=csrf-cookie" };
+    // Bun has no DOM, but a sibling suite in the same process may already have
+    // installed a non-writable `document`. Assigning to it throws
+    // "readonly property", so the stub is installed and removed through
+    // `defineProperty`, which is the only write that works in both states.
+    const previousDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
+    Object.defineProperty(globalThis, "document", {
+      configurable: true,
+      writable: true,
+      value: { cookie: "session_token=abc; csrf_token=csrf-cookie" } satisfies CookieJarStub,
+    });
 
     try {
       await consoleRequest<{ success: boolean }>("/api-keys", {
@@ -51,7 +58,11 @@ describe("consoleRequest", () => {
         body: JSON.stringify({ label: "test" }),
       });
     } finally {
-      testScope.document = previousDocument;
+      if (previousDocument === undefined) {
+        delete (globalThis as { document?: unknown }).document;
+      } else {
+        Object.defineProperty(globalThis, "document", previousDocument);
+      }
     }
 
     expect(calls).toHaveLength(1);
