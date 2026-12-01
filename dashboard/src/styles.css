@@ -3226,6 +3226,38 @@ main > .state-viewport {
   width: 100%;
 }
 
+.auth-backlink {
+  display: inline-flex;
+  align-items: center;
+  gap: .35rem;
+  padding: .32rem .58rem;
+  border: 1px solid rgba(255, 255, 255, .12);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, .02);
+  color: rgba(226, 234, 250, .6);
+  font: 500 9px/1 var(--font-mono);
+  letter-spacing: .09em;
+  text-transform: uppercase;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: color .18s ease, border-color .18s ease, background .18s ease;
+}
+
+.auth-backlink:hover {
+  color: #f4f7ff;
+  border-color: rgba(255, 255, 255, .3);
+  background: rgba(255, 255, 255, .06);
+}
+
+.auth-backlink:focus-visible {
+  outline: 2px solid rgba(255, 255, 255, .45);
+  outline-offset: 2px;
+}
+
+@media (max-width: 380px) {
+  .auth-backlink-text { display: none; }
+}
+
 .auth-lead { margin: 1.5rem 0 1.6rem; }
 
 .auth-viewport--brand .auth-title {
@@ -3824,3 +3856,23 @@ main > .state-viewport {
   letter-spacing: .06em;
   text-transform: none;
 }
+
+/* Blocked-users console page: addresses refused shared access. */
+.blocked-shell { display: grid; gap: 14px; }
+.blocked-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.blocked-table th {
+  text-align: left;
+  padding: 8px 10px;
+  color: var(--text-tertiary);
+  font-size: 10.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: .04em;
+  border-bottom: 1px solid var(--inner-border);
+}
+.blocked-table td { padding: 10px; border-bottom: 1px solid var(--inner-border); vertical-align: middle; }
+.blocked-table tr:last-child td { border-bottom: none; }
+.blocked-ip { font-family: var(--font-mono); font-size: 12px; color: var(--text-primary); }
+.blocked-meta { color: var(--text-tertiary); font-size: 11px; }
+.blocked-empty { padding: 28px 12px; text-align: center; color: var(--text-tertiary); font-size: 12.5px; }
+.blocked-form { display: grid; gap: 12px; }

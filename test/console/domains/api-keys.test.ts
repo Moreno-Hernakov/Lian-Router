@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { createApiKeyOperations } from "../../../src/console/domains/api-keys/routes";
+import { createApiKeyOperations, createApiKeyRoutes } from "../../../src/console/domains/api-keys/routes";
 import { ConsoleDomainError } from "../../../src/console/shared/errors";
 import type { ApiKeyRecord, ApiKeyStore } from "../../../src/persistence/api-key-store";
 import type { ShareLinkStore, ShareLinkSummary } from "../../../src/persistence/share-store";
@@ -9,6 +9,7 @@ import {
   setCredentialEncryptionKeyForTesting,
 } from "../../../src/security/crypto";
 import { createAccessDecision } from "../../../src/security/access-control";
+import type { AccessDecision } from "../../../src/security/access-control";
 import type { ShareActivityPort } from "../../../src/console/share/share-usage";
 import type { NetworkPoolRecord } from "../../../src/console/routing/pools/contracts";
 import { getRuntimePublicBaseUrl, setRuntimePublicBaseUrl } from "../../../src/runtime/public-base-url";
@@ -914,5 +915,86 @@ describe("API-key fingerprint", () => {
     // the list projection must never carry it.
     const listed = (await operations.listKeys(writer)).find((key) => key.id === created.id);
     expect(JSON.stringify(listed)).not.toContain(secret);
+  });
+});
+
+describe("POST /api-keys/:keyId/rotate route", () => {
+  /**
+   * Wires the real Elysia route over the in-memory store, so the assertions
+   * cover the HTTP surface too: status mapping, JSON shape, and the guard that
+   * runs before the store is read.
+   */
+  function rotateApp(access: AccessDecision | undefined) {
+    const { store, records } = fakeKeyStore();
+    const config = {
+      store,
+      accessResolver: () => access,
+      admissionService: fakeAdmission(),
+      poolLookup: fakePoolLookup(),
+    };
+    return {
+      app: createApiKeyRoutes(config),
+      operations: createApiKeyOperations(config),
+      records,
+    };
+  }
+
+  const rotateRequest = (keyId: string) =>
+    new Request(`http://console.test/api-keys/${keyId}/rotate`, { method: "POST" });
+
+  test("returns the replacement secret once and rewrites the stored hash", async () => {
+    const { app, operations, records } = rotateApp(writer);
+    const created = await operations.createKey(writer, {
+      label: "route-rotate",
+      keyPrefix: "ctk_",
+      dailyTokenLimit: 5_000,
+    });
+    const oldSecret = created.secret;
+    if (oldSecret === undefined) throw new Error("personal key creation did not return a secret");
+
+    const response = await app.handle(rotateRequest(created.id));
+
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as {
+      id: string;
+      label: string;
+      secret: string;
+      dailyTokenLimit: number;
+    };
+    expect(body.id).toBe(created.id);
+    expect(body.label).toBe("route-rotate");
+    expect(body.dailyTokenLimit).toBe(5_000);
+    expect(body.secret.startsWith("ctk_")).toBe(true);
+    expect(body.secret).not.toBe(oldSecret);
+    // The store now knows only the new credential; the old one stops resolving.
+    expect(records.get(created.id)?.keyHash).toBe(hashSecret(body.secret));
+    expect(records.get(created.id)?.keyHash).not.toBe(hashSecret(oldSecret));
+  });
+
+  test("404s an unknown key id", async () => {
+    const { app } = rotateApp(writer);
+
+    const response = await app.handle(rotateRequest("missing"));
+
+    expect(response.status).toBe(404);
+    expect(await response.json()).toMatchObject({ code: "key_not_found" });
+  });
+
+  test("403s a read-only caller before touching the store", async () => {
+    const { app } = rotateApp(reader);
+
+    const response = await app.handle(rotateRequest("any-id"));
+
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({ code: "insufficient_scope" });
+  });
+
+  test("401s an unauthenticated caller", async () => {
+    const { app } = rotateApp(undefined);
+
+    const response = await app.handle(rotateRequest("any-id"));
+
+    expect(response.status).toBe(401);
+    expect(await response.json()).toMatchObject({ code: "unauthorized" });
   });
 });

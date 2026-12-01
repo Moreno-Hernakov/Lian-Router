@@ -7,6 +7,7 @@ import {
   ListChecks,
   Pencil,
   Plus,
+  RotateCw,
   Share2,
   ShieldOff,
   Trash2,
@@ -26,7 +27,7 @@ import { ClipboardButton } from "./patterns/clipboard-button";
 import { toast } from "../lib/toast";
 import { getErrorMessage } from "../lib/helpers";
 import type { ApiKeyResponse, ShareKeyResponse } from "../lib/contracts";
-import { useApiKeys, useCreateApiKey, useRevealApiKey, useRevokeApiKey, useShareApiKey, useUpdateApiKey } from "../lib/hooks/api-keys";
+import { useApiKeys, useCreateApiKey, useRevealApiKey, useRevokeApiKey, useRotateApiKey, useShareApiKey, useUpdateApiKey } from "../lib/hooks/api-keys";
 import { useNetworkPools } from "../lib/hooks/network";
 import { useSessionUser } from "../lib/hooks/system";
 import { networkPoolLabel } from "../lib/network-pool-label";
@@ -49,6 +50,39 @@ function limitLabel(value: number | null | undefined): string {
 }
 
 /**
+ * Confirmation copy for rotation. Deliberately names the failure mode: the old
+ * secret stops authenticating the moment the new one is minted, so a client
+ * still holding it starts getting 401s before anyone updates it.
+ */
+export function rotateKeyWarning(key: ApiKeyResponse): string {
+  const name = key.label || key.id;
+  return `Rotate ${name}? A new secret is generated and shown once. Every client still using the old key fails immediately — update them before you rotate, or plan for the outage. The key id, label, limits, and policy are kept.`;
+}
+
+/** Rotation confirm gate, exported so its copy stays testable without a DOM. */
+export function RotateKeyDialog({
+  target,
+  onClose,
+  onConfirm,
+}: {
+  target: ApiKeyResponse | null;
+  onClose: () => void;
+  onConfirm: () => Promise<unknown>;
+}) {
+  return (
+    <ConfirmDialog
+      open={target !== null}
+      onClose={onClose}
+      onConfirm={onConfirm}
+      title="Rotate API key?"
+      message={target ? rotateKeyWarning(target) : "Rotate this API key?"}
+      confirmLabel="Rotate key"
+      danger
+    />
+  );
+}
+
+/**
  * API-key management panel: access, budgets, usage, and share links.
  *
  * Secrets are never returned by the list endpoint, so the panel shows only the
@@ -61,9 +95,11 @@ export function ApiKeysPanel(): ReactNode {
   const revokeKey = useRevokeApiKey();
   const shareKey = useShareApiKey();
   const revealKey = useRevealApiKey();
+  const rotateKey = useRotateApiKey();
   const [createOpen, setCreateOpen] = useState(false);
   const [editTarget, setEditTarget] = useState<ApiKeyResponse | null>(null);
   const [revokeTarget, setRevokeTarget] = useState<ApiKeyResponse | null>(null);
+  const [rotateTarget, setRotateTarget] = useState<ApiKeyResponse | null>(null);
   const [revealedSecret, setRevealedSecret] = useState<string | null>(null);
   const [revealTarget, setRevealTarget] = useState<ApiKeyResponse | null>(null);
   const [shareTarget, setShareTarget] = useState<ApiKeyResponse | null>(null);
@@ -349,6 +385,17 @@ export function ApiKeysPanel(): ReactNode {
                   >
                     Edit
                   </Button>
+                  {key.keyMode === "personal" && (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      icon={<RotateCw size={13} />}
+                      onClick={() => setRotateTarget(key)}
+                      disabled={Boolean(key.revokedAt) || rotateKey.isPending}
+                    >
+                      Rotate
+                    </Button>
+                  )}
                   {key.keyMode === "share" && <Button
                     variant="secondary"
                     size="sm"
@@ -468,6 +515,20 @@ export function ApiKeysPanel(): ReactNode {
         }
         confirmLabel="Revoke"
         danger
+      />
+
+      <RotateKeyDialog
+        target={rotateTarget}
+        onClose={() => setRotateTarget(null)}
+        onConfirm={async () => {
+          if (!rotateTarget) return;
+          const rotated = await rotateKey.mutateAsync(rotateTarget.id);
+          // The new plaintext exists only in this response; surface it in the
+          // same one-time panel creation uses, then drop the confirm target.
+          setRevealedSecret(rotated.secret ?? null);
+          toast.success(`Rotated ${rotateTarget.label || rotateTarget.id}. Update clients with the new key.`);
+          setRotateTarget(null);
+        }}
       />
 
     </Card>

@@ -60,6 +60,7 @@ import { readXingchiAccountStats } from "../../providers/integrations/xingchi/xi
 import {
   readXingchiBalanceSnapshot,
   recordXingchiLiveRead,
+  writeXingchiBalanceSnapshot,
 } from "../../providers/integrations/xingchi/xingchi-balance-snapshot";
 import { mergeXingchiAccounts } from "../../providers/integrations/xingchi/xingchi-account-list";
 import { runXingchiCheckinPass } from "./xingchi-checkin-pass";
@@ -406,18 +407,28 @@ export function registerAccountQuotaTenantRoutes(
         })),
         sessions.map((session) => session.email),
       );
-      // A freshly linked session has no snapshot row yet, and an account
-      // linked by pasting an access token never gets one: the host timer
-      // rotates refresh tokens, and there is none to rotate. Reading profile
-      // and check-in with the cached access token is a live read, not a
-      // rotation, and it is what lets the card answer without the timer at
-      // all. One read per address per pass, shared by every row naming it.
+      // A freshly linked session has no snapshot row yet, and an account linked
+      // by pasting an access token never gets one: the host timer rotates
+      // refresh tokens, and there is none to rotate. Reading profile and
+      // check-in with the cached access token is a live read, not a rotation,
+      // and it is what lets the card answer without the timer at all. One read
+      // per address per pass, shared by every row naming it.
+      //
+      // `?live=1` is the operator pressing Refresh: re-read every linked
+      // session from the vendor instead of trusting the timer's snapshot. The
+      // snapshot is a cache with its own cadence, so without this the button
+      // re-served a stale number and could not change what it displayed.
+      const forceLive = new URL(request.url).searchParams.get("live") === "1";
       const liveReads = createXingchiLiveHydrator({
         profile: (token) => readXingchiProfile(token),
         checkin: (token) => readXingchiCheckinState(token),
       });
-      const accountRead = await liveReads.hydrate(merged.accounts, tokensByEmail);
-      const unboundRead = await liveReads.hydrate(merged.unboundSessions, tokensByEmail);
+      const accountRead = await liveReads.hydrate(merged.accounts, tokensByEmail, {
+        force: forceLive,
+      });
+      const unboundRead = await liveReads.hydrate(merged.unboundSessions, tokensByEmail, {
+        force: forceLive,
+      });
       const accounts = accountRead.rows;
       const unboundSessions = unboundRead.rows;
       const readAt = unboundRead.readAt ?? accountRead.readAt;
@@ -434,14 +445,41 @@ export function registerAccountQuotaTenantRoutes(
         ...accounts.filter((account) => account.auth === "session"),
         ...unboundSessions,
       ];
+      const totalBalance = live.reduce((sum, account) => sum + (account.balance ?? 0), 0);
+      const healthy = live.filter((account) => account.error === null).length;
+      // A live read also refreshes the shared cache, so every consumer sees the
+      // vendor's numbers instead of the console being fresher for one poll and
+      // then snapping back to the timer's older file. `readAt` is the instant
+      // the vendor actually answered, so the footer is honest even on a pass
+      // that only filled the check-in state.
+      const updatedAt = readAt ?? (forceLive ? new Date().toISOString() : (snapshot?.updatedAt ?? null));
+      if (forceLive) {
+        await writeXingchiBalanceSnapshot({
+          ...(updatedAt === null ? {} : { updatedAt }),
+          totalBalance,
+          healthy,
+          total: accounts.length,
+          accounts: [...accounts, ...unboundSessions]
+            .filter((account): account is typeof account & { email: string } => account.email !== null)
+            .map((account) => ({
+              email: account.email,
+              balance: account.balance,
+              frozen: account.frozen,
+              totalRecharged: account.totalRecharged,
+              status: account.status,
+              checkin: account.checkin,
+              error: account.error,
+            })),
+        });
+      }
       return {
         ...merged,
         accounts,
         unboundSessions,
-        totalBalance: live.reduce((sum, account) => sum + (account.balance ?? 0), 0),
-        healthy: live.filter((account) => account.error === null).length,
+        totalBalance,
+        healthy,
         total: accounts.length,
-        updatedAt: readAt ?? snapshot?.updatedAt ?? null,
+        updatedAt,
       };
     })
     .get("/quota/xingchi-account-link", async ({ request }) => {
@@ -523,7 +561,7 @@ export function registerAccountQuotaTenantRoutes(
                   : result.code === "bad_credentials"
                     ? 400
                     : 502;
-            return { error: result.error, code: result.code };
+            return { error: result.error, code: result.code, details: { step: result.step } };
           }
           linked = result.session;
           if (body.rememberPassword === true) remember = { email: linked.email, password: body.password };

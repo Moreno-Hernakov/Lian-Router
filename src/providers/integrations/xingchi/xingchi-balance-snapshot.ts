@@ -64,6 +64,28 @@ export async function readXingchiBalanceSnapshot(): Promise<XingchiBalanceSnapsh
   return null;
 }
 
+/**
+ * Rewrites the snapshot the dashboard reads, so a live read from the console
+ * and the host timer converge on the same file instead of the console showing
+ * a fresher number only until the next poll replaces it with the cache.
+ *
+ * Atomic: the write goes to a sibling temporary file and is renamed into
+ * place, so a reader never observes a half-written JSON document.
+ */
+export async function writeXingchiBalanceSnapshot(snapshot: XingchiBalanceSnapshot): Promise<boolean> {
+  const target = snapshotCandidates()[0];
+  if (target === undefined) return false;
+  try {
+    await mkdir(dirname(target), { recursive: true });
+    const temporary = `${target}.${process.pid}.tmp`;
+    await writeFile(temporary, `${JSON.stringify(snapshot, null, 2)}\n`, { mode: 0o600 });
+    await rename(temporary, target);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** One address as a live read found it, ready to fold into the snapshot. */
 export interface XingchiLiveSnapshotPatch {
   readonly email: string;
@@ -122,11 +144,16 @@ export async function recordXingchiLiveRead(
     healthy: healthy.length,
     total: accounts.length,
   };
-  const target = snapshotCandidates()[0]!;
-  await mkdir(dirname(target), { recursive: true });
-  const tmp = `${target}.tmp`;
-  await writeFile(tmp, JSON.stringify(payload, null, 2), { mode: 0o600 });
-  await rename(tmp, target);
-  await chmod(target, 0o600);
-  return true;
+  const target = snapshotCandidates()[0];
+  if (target === undefined) return false;
+  try {
+    await mkdir(dirname(target), { recursive: true });
+    const tmp = `${target}.${process.pid}.tmp`;
+    await writeFile(tmp, `${JSON.stringify(payload, null, 2)}\n`, { mode: 0o600 });
+    await rename(tmp, target);
+    await chmod(target, 0o600);
+    return true;
+  } catch {
+    return false;
+  }
 }

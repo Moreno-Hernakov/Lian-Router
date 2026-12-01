@@ -13,7 +13,8 @@
  * Budgets, by design:
  *   - at most one `/user/profile` and one `/user/checkin` per linked address
  *     per pass, whatever the number of rows naming it;
- *   - a read only fires when the corresponding value is missing;
+ *   - a read only fires when the corresponding value is missing, unless the
+ *     caller asks for a forced re-read (the operator pressing Refresh);
  *   - an access token known to be expired with no refresh token is
  *     `needs_login`, decided locally — no vendor round trip is spent on a
  *     credential that cannot answer.
@@ -66,10 +67,22 @@ interface MutableLivePatch {
   checkin?: XingchiCheckinState;
 }
 
+export interface XingchiLiveHydrateOptions {
+  /**
+   * Re-read even the values a row already carries.
+   *
+   * `?live=1` on the balance route is the operator pressing Refresh: the
+   * snapshot is a cache with its own cadence, and honouring it on that pass
+   * would re-serve the stale number the button exists to replace.
+   */
+  readonly force?: boolean;
+}
+
 export interface XingchiLiveHydrator {
   hydrate<T extends XingchiLiveHydratable>(
     rows: readonly T[],
     tokens: ReadonlyMap<string, XingchiSessionToken>,
+    options?: XingchiLiveHydrateOptions,
   ): Promise<{ readonly rows: readonly T[]; readonly readAt: string | null }>;
   /** Every field read during this hydrator's lifetime, one entry per email. */
   patches(): readonly XingchiLivePatch[];
@@ -123,7 +136,9 @@ export function createXingchiLiveHydrator(
   const hydrate = async <T extends XingchiLiveHydratable>(
     rows: readonly T[],
     tokens: ReadonlyMap<string, XingchiSessionToken>,
+    options: XingchiLiveHydrateOptions = {},
   ): Promise<{ readonly rows: readonly T[]; readonly readAt: string | null }> => {
+    const force = options.force === true;
     const before = lastReadAt;
     const hydrated = await Promise.all(
       rows.map(async (row): Promise<T> => {
@@ -145,7 +160,12 @@ export function createXingchiLiveHydrator(
         const patch = patchFor(key, row.email);
         let vendorAnswered = false;
 
-        if (row.balance === null || row.frozen === null || row.totalRecharged === null) {
+        if (
+          force ||
+          row.balance === null ||
+          row.frozen === null ||
+          row.totalRecharged === null
+        ) {
           const profile = await profileFor(key, token.access);
           if (profile !== null) {
             vendorAnswered = true;
@@ -161,17 +181,22 @@ export function createXingchiLiveHydrator(
             const status = typeof profile["status"] === "string" ? profile["status"] : null;
             next = {
               ...next,
-              balance: next.balance ?? balance,
-              frozen: next.frozen ?? frozen,
-              totalRecharged: next.totalRecharged ?? totalRecharged,
+              balance: force ? balance ?? next.balance : next.balance ?? balance,
+              frozen: force ? frozen ?? next.frozen : next.frozen ?? frozen,
+              totalRecharged: force
+                ? totalRecharged ?? next.totalRecharged
+                : next.totalRecharged ?? totalRecharged,
               status: status ?? next.status,
               authState: "ok",
             };
-            if (next.balance !== null && patch.balance === undefined) patch.balance = next.balance;
-            if (next.frozen !== null && patch.frozen === undefined) patch.frozen = next.frozen;
-            if (next.totalRecharged !== null && patch.totalRecharged === undefined)
+            if (next.balance !== null && (force || patch.balance === undefined))
+              patch.balance = next.balance;
+            if (next.frozen !== null && (force || patch.frozen === undefined))
+              patch.frozen = next.frozen;
+            if (next.totalRecharged !== null && (force || patch.totalRecharged === undefined))
               patch.totalRecharged = next.totalRecharged;
-            if (next.status !== null && patch.status === undefined) patch.status = next.status;
+            if (next.status !== null && (force || patch.status === undefined))
+              patch.status = next.status;
           } else if (!refreshable) {
             // The vendor rejected a token we believed live and nothing can
             // rotate it — the same state as an expired one, reached the hard way.
@@ -181,7 +206,7 @@ export function createXingchiLiveHydrator(
 
         // The check-in read only makes sense behind a working session; a
         // snapshot-recorded balance is enough evidence to try it.
-        if (next.checkin === null && (vendorAnswered || next.balance !== null)) {
+        if ((force || next.checkin === null) && (vendorAnswered || next.balance !== null)) {
           const state = await checkinFor(key, token.access);
           if (state !== null) {
             next = { ...next, checkin: state, authState: "ok" };

@@ -23,6 +23,7 @@ import {
   useSetXingchiAutoClaim,
   useTriggerXingchiCheckin,
   useXingchiAutoClaim,
+  useRefreshXingchiBalance,
   useXingchiBalance,
   type XingchiAccountBalance,
   type XingchiAuthState,
@@ -403,6 +404,7 @@ function summarize(results: readonly XingchiCheckinOutcome[]): string {
 
 export function XingchiBalanceCard({ providerId }: { readonly providerId: string }): ReactNode {
   const balance = useXingchiBalance();
+  const refreshBalance = useRefreshXingchiBalance();
   const checkin = useTriggerXingchiCheckin();
   const autoClaim = useXingchiAutoClaim();
   const setAutoClaim = useSetXingchiAutoClaim();
@@ -483,15 +485,15 @@ export function XingchiBalanceCard({ providerId }: { readonly providerId: string
               variant="secondary"
               size="sm"
               icon={
-                balance.isFetching ? (
+                balance.isFetching || refreshBalance.isPending ? (
                   <Loader2 size={13} className="animate-spin" />
                 ) : (
                   <RefreshCw size={13} />
                 )
               }
-              disabled={balance.isFetching}
-              onClick={() => void balance.refetch()}
-              title="Re-read the balance snapshot"
+              disabled={balance.isFetching || refreshBalance.isPending}
+              onClick={() => refreshBalance.mutate()}
+              title="Re-read every linked session from the vendor"
             >
               Refresh
             </Button>

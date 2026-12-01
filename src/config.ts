@@ -90,6 +90,12 @@ export type ConfigEntry =
 export const CONFIG_SPEC = {
   // HTTP listener + dashboard runtime
   PORT: { kind: "int", default: 12_800, min: 1, max: 65_535 },
+  /**
+   * Bind address for the HTTP listener. `0.0.0.0` keeps a container reachable
+   * through its published port; a host behind Caddy/nginx sets
+   * `LIANROUTER_HOST=127.0.0.1` so only the proxy can dial it.
+   */
+  LIANROUTER_HOST: { kind: "text", default: "0.0.0.0" },
   DASHBOARD_DIST: { kind: "text", default: DEFAULT_DASHBOARD_DIST },
   LIANROUTER_API_KEY: { kind: "optional-text" },
   /**
@@ -273,6 +279,18 @@ function readList(name: string, entry: ListConfigEntry): readonly string[] | und
 /** Resolves the HTTP listener port from the process environment. */
 export function resolvePort(): number {
   return readInt("PORT", CONFIG_SPEC.PORT);
+}
+
+/**
+ * Resolves the HTTP listener bind address.
+ *
+ * Defaults to every interface so a container deployment keeps working, but a
+ * host behind a reverse proxy should pin this to the loopback address: the
+ * proxy dials `127.0.0.1:<port>`, and nothing else on the network has any
+ * business reaching the gateway directly.
+ */
+export function resolveHost(): string {
+  return readText("LIANROUTER_HOST", CONFIG_SPEC.LIANROUTER_HOST);
 }
 
 /** Resolves the dashboard static asset directory. */

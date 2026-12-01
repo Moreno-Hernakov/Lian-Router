@@ -1,4 +1,4 @@
-import { ArrowRight, Info, Lock, ShieldCheck, User } from "lucide-react";
+import { ArrowLeft, ArrowRight, Info, Lock, ShieldCheck, User } from "lucide-react";
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { BrandMark } from "../components/BrandMark";
@@ -232,6 +232,13 @@ export default function Login(): ReactNode {
   return (
     <main className="auth-viewport auth-viewport--brand">
       <div className="auth-stack">
+        {/* The console router is scoped to /console, so the landing page is an
+            anchor rather than a router link. It sits above the panel, aligned
+            with its left edge, so the card keeps a single brand line. */}
+        <a className="auth-backlink" href="/" aria-label="Back to landing page">
+          <ArrowLeft size={12} aria-hidden="true" />
+          <span className="auth-backlink-text">Landing page</span>
+        </a>
         <div className="auth-window auth-window--glass">
           <div className="auth-brandline">
             <span className="auth-mark">

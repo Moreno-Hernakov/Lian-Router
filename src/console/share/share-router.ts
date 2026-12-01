@@ -13,6 +13,7 @@ import { API_CONTENT_SECURITY_POLICY, X_FRAME_OPTIONS } from "../../security/out
 import { generateApiKeySecret } from "../domains/api-keys/contracts";
 import { decryptCredentialToString, encryptCredential } from "../../security/crypto";
 import { hashShareToken, type ShareLinkStore, type ShareApiKeyRow } from "../../persistence/share-store";
+import type { ShareIpBlockStore } from "../../persistence/share-block-store";
 import type { ShareActivityPort } from "./share-usage";
 import { resolveEffectivePublicBaseUrl } from "../../runtime/public-base-url";
 
@@ -45,6 +46,12 @@ export interface ShareRouterOptions {
   readonly shareActivity: ShareActivityPort;
   /** Resolves the normalized client IP through the trusted-proxy boundary. */
   readonly resolveClientIp: (request: Request) => string | null;
+  /**
+   * Blocked shared-access addresses. Optional so reduced compositions (tests
+   * that only exercise the issue path) keep compiling; when absent no address
+   * is refused at enrollment.
+   */
+  readonly shareBlocks?: ShareIpBlockStore | undefined;
 }
 
 export interface ShareModelAccess {
@@ -188,10 +195,13 @@ export function createShareRouter(options: ShareRouterOptions): Elysia {
 
       const clientIp = options.resolveClientIp(request);
       const clientIpKey = clientIp === null ? undefined : canonicalClientIpKey(clientIp);
-      const [shareModels, activeChild, activity] = await Promise.all([
+      const [shareModels, activeChild, activity, blocked] = await Promise.all([
         modelsForShare(db, row),
         clientIpKey === undefined ? null : shareStore.getActiveSharedKeyForIp(clientIpKey, row.id),
         options.shareActivity.getPublicShareActivity(row.tenantId, row.id),
+        clientIpKey === undefined || options.shareBlocks === undefined
+          ? false
+          : options.shareBlocks.isBlocked(row.tenantId, clientIpKey),
       ]);
       const alreadyIssued = activeChild !== null;
       void shareStore.touchView(tokenHash).catch(() => undefined);
@@ -204,8 +214,9 @@ export function createShareRouter(options: ShareRouterOptions): Elysia {
         // operator-configured value. `null` means "use the origin you loaded
         // this page from".
         apiBaseUrl: resolveEffectivePublicBaseUrl() ?? null,
-        canIssue: clientIpKey !== undefined && !alreadyIssued,
+        canIssue: clientIpKey !== undefined && !alreadyIssued && !blocked,
         alreadyIssued,
+        blocked,
         // Drives the locked-out page's copy: a child without stored ciphertext
         // cannot be re-revealed, so auto-recovery would spin forever.
         recoverable: activeChild?.recoverable === true,
@@ -256,6 +267,17 @@ export function createShareRouter(options: ShareRouterOptions): Elysia {
       const tokenHash = hashShareToken(token);
       const template = await shareStore.getApiKeyByShareToken(tokenHash);
       if (template === null) return notFound();
+      // A blocked address is refused at the one place a shared key is created;
+      // invocation is already stopped because blocking revokes live children.
+      if (
+        options.shareBlocks !== undefined &&
+        (await options.shareBlocks.isBlocked(template.tenantId, clientIpKey))
+      ) {
+        return json(
+          { error: { code: "ip_blocked", message: "This address is blocked from shared access" } },
+          403,
+        );
+      }
       const generated = generateApiKeySecret(template.keyPrefix ?? undefined);
       const issued = await shareStore.issueSharedApiKey(tokenHash, {
         keyHash: generated.hash,

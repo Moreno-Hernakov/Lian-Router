@@ -175,6 +175,16 @@ same path once they are canonical.
 - Bun 1.4.2, for the runtime and for every build, test, and release script
 - PostgreSQL (local or reachable on your network)
 - Redis for `REDIS_MODE=normal`
+- Chrome and `Xvfb` on a Linux server that runs vendor-session logins: the
+  xingchi password flow drives a real browser, and Turnstile answers "Success"
+  only on a virtual display (`apt install xvfb` plus Google Chrome's `.deb`).
+  Ubuntu's `chromium` is a snap, and `snap-confine` cannot run under the
+  hardened systemd unit (`NoNewPrivileges` blocks its required capabilities), so
+  install `google-chrome-stable`, not the snap. The service also needs a
+  writable `HOME` — `ProtectHome=read-only` otherwise stops Chrome's crash
+  handler before it exposes a debugging target. Without `Xvfb` the login falls
+  back to headless and fails at the Turnstile step with that step named, instead
+  of timing out silently.
 
 PostgreSQL is external in native and Docker setups. Redis is optional when using
 `REDIS_MODE=single_instance_local`, which is the simplest setup for a single

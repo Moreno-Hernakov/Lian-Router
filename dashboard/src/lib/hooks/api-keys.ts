@@ -48,6 +48,26 @@ export function useUpdateApiKey() {
   });
 }
 
+/**
+ * Rotates one personal key's secret in place and refreshes the key list.
+ *
+ * The response carries the new plaintext exactly once; the row keeps its id,
+ * label, limits, and policy, so only the credential material changes.
+ */
+export function useRotateApiKey() {
+  const queryClient = useQueryClient();
+  return useMutation<UpdateApiKeyResponse, ApiErrorShape, string>({
+    mutationFn: (keyId) =>
+      consoleRequest<UpdateApiKeyResponse>(
+        `/api-keys/${encodeURIComponent(keyId)}/rotate`,
+        { method: "POST" },
+      ),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: queryKeys.apiKeys.all });
+    },
+  });
+}
+
 /** Revokes an API key and refreshes the key list. */
 export function useRevokeApiKey() {
   const queryClient = useQueryClient();

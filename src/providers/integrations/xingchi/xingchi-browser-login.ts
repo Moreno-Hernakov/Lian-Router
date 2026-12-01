@@ -7,14 +7,28 @@
  * on the dashboard's own origin. So this drives the installed Chrome/Edge over
  * the DevTools Protocol — no Playwright download, nothing a gateway has to
  * carry — fills the form with native setters (Vue's `v-model` ignores a bare
- * `input.value`), waits for the Turnstile callback, submits, then reads
- * `localStorage` (`auth_token`, `refresh_token`) the way the vendor app writes
- * it.
+ * `input.value`), clicks the widget's checkbox, waits for the token, submits,
+ * then reads `localStorage` (`auth_token`, `refresh_token`) the way the vendor
+ * app writes it.
+ *
+ * **The checkbox needs a display.** Measured on the VPS 2026-12-01: with
+ * `--headless=new` the widget renders, accepts the click, and then answers
+ * "Verification failed — please try again"; under `Xvfb` the same click
+ * answers "Success". A Linux host without `DISPLAY` therefore gets a private
+ * `Xvfb` started for it, and the browser runs headed on that display. If
+ * `Xvfb` is missing the browser still launches headless so the failure is
+ * reported as a Turnstile step rather than a dead dialog.
+ *
+ * Every step is timeboxed separately — launch 20 s, page load 30 s, Turnstile
+ * 60 s, submit 20 s, capture 10 s — and a failure says which step ran out,
+ * instead of one opaque 90 s wall.
  *
  * Every path is timeboxed, and every browser is killed in `finally`: a failed
- * attempt must not leave an orphan process behind. `killBrowser` escalates from
- * `taskkill /T` to `/T /F` and waits for the exit, and `loginWithBrowser` is
- * re-entrancy-guarded so two dialog clicks cannot race the same profile.
+ * attempt must not leave an orphan process behind. On Unix the browser is
+ * spawned in its own process group and the whole group is signalled, then
+ * `pkill -f <profile>` catches anything that escaped; on Windows it escalates
+ * from `taskkill /T` to `/T /F`. `loginWithBrowser` is re-entrancy-guarded so
+ * two dialog clicks cannot race the same profile.
  *
  * The password never leaves this function's arguments: it is spliced into a
  * `Runtime.evaluate` expression as a JSON literal, never logged, never stored.
@@ -27,11 +41,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const LOGIN_URL = "https://xingchiapi.com/login";
-const TOTAL_TIMEOUT_MS = 90_000;
-const TARGET_TIMEOUT_MS = 20_000;
-/** A cold profile's Turnstile usually clears in seconds; this is the give-up. */
-const TURNSTILE_TIMEOUT_MS = 35_000;
-const POLL_INTERVAL_MS = 1_000;
+const POLL_INTERVAL_MS = 750;
+/** One click per solve attempt; the widget needs a few seconds to answer. */
+const CLICK_INTERVAL_MS = 8_000;
+const LAUNCH_TIMEOUT_MS = 20_000;
+const PAGE_LOAD_TIMEOUT_MS = 30_000;
+const TURNSTILE_TIMEOUT_MS = 60_000;
+const SUBMIT_TIMEOUT_MS = 20_000;
+const CAPTURE_TIMEOUT_MS = 10_000;
+const DISPLAY_TIMEOUT_MS = 5_000;
+/** Used only when the browser identifies itself as headless. */
+const DESKTOP_USER_AGENT =
+  "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 const BROWSER_CANDIDATES: readonly string[] = [
   "C:/Program Files/Google/Chrome/Application/chrome.exe",
@@ -49,11 +70,16 @@ const BROWSER_CANDIDATES: readonly string[] = [
   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
 ];
 
+const XVFB_CANDIDATES: readonly string[] = ["/usr/bin/Xvfb", "/usr/local/bin/Xvfb"];
+
 export type XingchiBrowserErrorCode =
   | "browser_unavailable"
   | "turnstile_failed"
   | "bad_credentials"
   | "timeout";
+
+/** Which stage of the login gave up; the dashboard renders it next to the code. */
+export type XingchiLoginStep = "launch" | "page_load" | "turnstile" | "submit" | "capture";
 
 export interface XingchiBrowserLoginSuccess {
   readonly ok: true;
@@ -67,6 +93,7 @@ export interface XingchiBrowserLoginSuccess {
 export interface XingchiBrowserLoginFailure {
   readonly ok: false;
   readonly code: XingchiBrowserErrorCode;
+  readonly step: XingchiLoginStep;
   readonly error: string;
 }
 
@@ -79,10 +106,29 @@ export function findLocalBrowser(): string | null {
   return BROWSER_CANDIDATES.find((candidate) => existsSync(candidate)) ?? null;
 }
 
+const STEP_CODES: Readonly<Record<XingchiLoginStep, XingchiBrowserErrorCode>> = {
+  launch: "timeout",
+  page_load: "timeout",
+  turnstile: "turnstile_failed",
+  submit: "timeout",
+  capture: "timeout",
+};
+
+/**
+ * Typed failure for a step that ran out of time.
+ *
+ * `error` starts with the step name so a log line is readable on its own, and
+ * `step` is carried separately so the dashboard can say which stage failed.
+ */
+export function stepFailure(step: XingchiLoginStep, detail: string): XingchiBrowserLoginFailure {
+  return { ok: false, code: STEP_CODES[step], step, error: `${step}: ${detail}` };
+}
+
 export interface BrowserLoginOptions {
   /** Test seam: `null` simulates a host with no browser. */
   readonly browserPath?: string | null;
-  readonly timeoutMs?: number;
+  /** Observes step transitions; the link route turns these into log lines. */
+  readonly onStep?: (step: XingchiLoginStep) => void;
 }
 
 async function freePort(): Promise<number> {
@@ -226,7 +272,7 @@ async function waitForTarget(port: number, deadline: number): Promise<string | n
     } catch {
       // Browser still booting.
     }
-    await delay(400);
+    await delay(300);
   }
   return null;
 }
@@ -250,6 +296,40 @@ const READ_STORAGE_JS = `(function(){
   }
 })()`;
 
+/** True once the Vue login view has mounted its two inputs. */
+const FORM_READY_JS = `(function(){
+  return !!(document.querySelector('input[type="email"]') && document.querySelector('input[type="password"]'));
+})()`;
+
+/** Length of the Turnstile token the widget writes into its hidden input. */
+const TURNSTILE_TOKEN_JS = `(function(){
+  const field = document.querySelector('input[name="cf-turnstile-response"]');
+  return field ? String(field.value || '').length : 0;
+})()`;
+
+/**
+ * Geometry of the rendered widget, in viewport CSS pixels.
+ *
+ * Turnstile renders into a closed shadow root, so the checkbox cannot be
+ * reached from page JavaScript and any click has to go through the browser's
+ * own hit testing (`Input.dispatchMouseEvent`) at a real coordinate.
+ */
+const WIDGET_RECT_JS = `(function(){
+  const el = document.querySelector('.turnstile-wrapper') || document.querySelector('.cf-turnstile') || document.querySelector('[class*=turnstile]');
+  if (!el) return null;
+  const r = el.getBoundingClientRect();
+  if (r.width < 40 || r.height < 20) return null;
+  return JSON.stringify({ l: r.left, t: r.top, w: r.width, h: r.height });
+})()`;
+
+/** Checkbox sits ~30 px in from the widget's left edge, vertically centred. */
+const CLICK_OFFSETS: readonly (readonly [number, number])[] = [
+  [28, 32],
+  [34, 30],
+  [24, 38],
+  [40, 34],
+];
+
 /**
  * Fills the form, clears Turnstile, submits — and reports which step it reached.
  *
@@ -258,10 +338,9 @@ const READ_STORAGE_JS = `(function(){
  *  - The login view is Vue with `v-model`, so `input.value = x` does not reach
  *    the model. The native setter plus `input`/`change` events is what makes the
  *    component notice, exactly as a human typing would.
- *  - Turnstile renders into a wrapper div via `window.turnstile.render`, and the
- *    checkbox lives inside a `challenges.cloudflare.com` iframe. The submit
- *    button is `disabled` until the widget's callback fires, so clicking it
- *    early does nothing at all — the widget must be clicked first.
+ *  - Turnstile writes its token into the hidden `cf-turnstile-response` input
+ *    and enables the submit button from the widget callback. The button is
+ *    `disabled` until then, so submitting early does nothing at all.
  */
 function fillScript(email: string, password: string): string {
   return `(() => {
@@ -282,27 +361,10 @@ function fillScript(email: string, password: string): string {
   setValue(emailInput, email);
   setValue(passInput, password);
 
-  // The vendor renders Turnstile in invisible mode: the widget solves itself and
-  // writes a token into the hidden cf-turnstile-response input. There is no
-  // checkbox to click, so a missing token means "still solving", not "blocked".
-  const turnstileDone = () => {
-    const hidden = document.querySelector('input[name="cf-turnstile-response"]');
-    if (hidden && hidden.value) return true;
-    for (const frame of Array.from(document.querySelectorAll('iframe'))) {
-      if (!/challenges\\.cloudflare\\.com|turnstile/i.test(frame.src || '')) continue;
-      try {
-        const doc = frame.contentDocument;
-        if (!doc) continue;
-        const box = doc.querySelector('input[type="checkbox"]') || doc.querySelector('label');
-        if (box) { box.click(); return false; }
-        if (doc.body && /success|verified|berhasil/i.test(doc.body.innerText || '')) return true;
-      } catch (e) { /* cross-origin */ }
-    }
-    return false;
-  };
+  const hidden = document.querySelector('input[name="cf-turnstile-response"]');
+  if (!hidden || !hidden.value) return 'turnstile-wait';
   const buttons = Array.from(document.querySelectorAll('button'));
   const submit = buttons.find(b => /log ?in|sign ?in|masuk|submit/i.test(b.textContent || ''));
-  if (!turnstileDone()) return 'turnstile-wait';
   if (!submit) {
     const form = emailInput.closest('form');
     if (form) { form.requestSubmit ? form.requestSubmit() : form.submit(); return 'submitted'; }
@@ -340,6 +402,96 @@ function jwtClaims(token: string): { email: string | null; expMs: number | null;
   }
 }
 
+/** The captured pair, once `localStorage` holds a token for this address. */
+function readCapturedSession(raw: unknown, email: string): XingchiBrowserLoginSuccess | null {
+  if (typeof raw !== "string") return null;
+  let storage: { a?: string | null; r?: string | null };
+  try {
+    storage = JSON.parse(raw) as typeof storage;
+  } catch {
+    return null;
+  }
+  const access = typeof storage.a === "string" ? storage.a.trim() : "";
+  if (access.length === 0) return null;
+  const claims = jwtClaims(access);
+  if (claims.email === null || claims.email.toLowerCase() !== email.toLowerCase()) return null;
+  if (claims.expMs !== null && claims.expMs <= Date.now()) return null;
+  return {
+    ok: true,
+    email: claims.email,
+    accessToken: access,
+    refreshToken:
+      typeof storage.r === "string" && storage.r.trim().length > 0 ? storage.r.trim() : null,
+    expiresAt: new Date(claims.expMs ?? Date.now() + 86_400_000).toISOString(),
+    bnd: claims.bnd,
+  };
+}
+
+interface VirtualDisplay {
+  readonly identifier: string;
+  readonly stop: () => Promise<void>;
+}
+
+/** Kills a detached process and everything it spawned. */
+function killTree(child: ChildProcess | null, signal: NodeJS.Signals = "SIGKILL"): void {
+  const pid = child?.pid;
+  if (pid === undefined) return;
+  if (process.platform === "win32") {
+    spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore" });
+    return;
+  }
+  try {
+    process.kill(-pid, signal);
+  } catch {
+    try {
+      child?.kill(signal);
+    } catch {
+      // Already gone.
+    }
+  }
+}
+
+/**
+ * Starts a throwaway X server when this host has no display.
+ *
+ * Turnstile's managed challenge fails in headless Chrome (measured on the VPS
+ * 2026-12-01: "Verification failed" in headless, "Success" under Xvfb), so a
+ * server-side login needs a display even though nobody is watching it.
+ */
+async function startVirtualDisplay(): Promise<VirtualDisplay | null> {
+  if (process.platform !== "linux") return null;
+  if ((process.env["DISPLAY"] ?? "").length > 0) return null;
+  const xvfb = XVFB_CANDIDATES.find((candidate) => existsSync(candidate));
+  if (xvfb === undefined) return null;
+  for (let index = 99; index < 120; index += 1) {
+    const socket = `/tmp/.X11-unix/X${index}`;
+    if (existsSync(socket)) continue;
+    const identifier = `:${index}`;
+    const server = spawn(xvfb, [identifier, "-screen", "0", "1280x900x24", "-nolisten", "tcp"], {
+      stdio: "ignore",
+      detached: true,
+    });
+    server.unref();
+    const deadline = Date.now() + DISPLAY_TIMEOUT_MS;
+    while (Date.now() < deadline) {
+      if (existsSync(socket)) {
+        return {
+          identifier,
+          stop: async () => {
+            killTree(server, "SIGTERM");
+            await delay(150);
+            killTree(server, "SIGKILL");
+          },
+        };
+      }
+      if (server.exitCode !== null) break;
+      await delay(100);
+    }
+    killTree(server);
+  }
+  return null;
+}
+
 /**
  * Shuts the browser down and its children with it.
  *
@@ -347,19 +499,21 @@ function jwtClaims(token: string): { email: string | null; expMs: number | null;
  * already exited" is not evidence the tree is gone — measured 2026-12-01, a
  * run that returned `bad_credentials` in 8.7 s left nine `chrome.exe` processes
  * holding the throwaway profile. The order here is: ask the browser to close
- * over the protocol (it owns its own tree), then walk the tree with
- * `taskkill /T /F`, then reap by profile path as the last resort. The profile
- * directory is only removed once nothing holds it.
+ * over the protocol (it owns its own tree), then signal the process group (or
+ * `taskkill /T /F` on Windows), then reap by profile path as the last resort,
+ * then remove the profile once nothing holds it.
  */
-async function closeBrowser(cdp: Cdp | null, child: ChildProcess | null, profile: string): Promise<void> {
+async function closeBrowser(
+  cdp: Cdp | null,
+  child: ChildProcess | null,
+  profile: string,
+  display: VirtualDisplay | null,
+): Promise<void> {
   if (cdp !== null) {
     await cdp.call("Browser.close", {}, 3_000).catch(() => undefined);
   }
-  const pid = child?.pid;
   if (process.platform === "win32") {
-    if (pid !== undefined) {
-      spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore" });
-    }
+    killTree(child);
     // The launcher's pid is not always the browser's, and the profile path is
     // the one handle every process in the tree carries.
     spawnSync(
@@ -372,21 +526,60 @@ async function closeBrowser(cdp: Cdp | null, child: ChildProcess | null, profile
       ],
       { stdio: "ignore", timeout: 15_000 },
     );
-  } else if (pid !== undefined) {
-    try {
-      child?.kill("SIGTERM");
-    } catch {
-      // Already gone.
-    }
+  } else {
+    killTree(child, "SIGTERM");
+    await delay(400);
+    killTree(child, "SIGKILL");
+    // Anything that left the process group still carries the profile path.
+    spawnSync("pkill", ["-f", profile], { stdio: "ignore" });
   }
   for (let attempt = 0; attempt < 10; attempt += 1) {
     const removed = await rm(profile, { recursive: true, force: true }).then(
       () => true,
       () => false,
     );
-    if (removed) return;
+    if (removed) break;
     await delay(300);
   }
+  await display?.stop();
+}
+
+/**
+ * Clicks the Turnstile checkbox through the browser's hit testing.
+ *
+ * The widget lives in a closed shadow root, so `element.click()` from page
+ * script cannot reach it; `Input.dispatchMouseEvent` is trusted input at a
+ * real coordinate, which is what the challenge expects.
+ */
+async function clickTurnstile(cdp: Cdp, attempt: number): Promise<boolean> {
+  const raw = await cdp.evaluate(WIDGET_RECT_JS).catch(() => null);
+  if (typeof raw !== "string") return false;
+  let rect: { l: number; t: number; w: number; h: number };
+  try {
+    rect = JSON.parse(raw) as typeof rect;
+  } catch {
+    return false;
+  }
+  const [dx, dy] = CLICK_OFFSETS[attempt % CLICK_OFFSETS.length] ?? [28, 32];
+  const x = Math.round(rect.l + dx);
+  const y = Math.round(rect.t + dy);
+  await cdp.call("Input.dispatchMouseEvent", { type: "mouseMoved", x, y }).catch(() => undefined);
+  await cdp.call("Input.dispatchMouseEvent", {
+    type: "mousePressed",
+    x,
+    y,
+    button: "left",
+    clickCount: 1,
+  });
+  await delay(60);
+  await cdp.call("Input.dispatchMouseEvent", {
+    type: "mouseReleased",
+    x,
+    y,
+    button: "left",
+    clickCount: 1,
+  });
+  return true;
 }
 
 /** One login at a time: two runs would race the same profile and port. */
@@ -405,11 +598,7 @@ export function loginWithBrowser(
   options: BrowserLoginOptions = {},
 ): Promise<XingchiBrowserLoginResult> {
   if (inFlight !== null) {
-    return Promise.resolve({
-      ok: false,
-      code: "timeout",
-      error: "another browser login is already running; wait for it to finish",
-    });
+    return Promise.resolve(stepFailure("launch", "another browser login is already running; wait for it to finish"));
   }
   const run = runLogin(email, password, options).finally(() => {
     inFlight = null;
@@ -428,19 +617,31 @@ async function runLogin(
     return {
       ok: false,
       code: "browser_unavailable",
-      error: "no local Chrome or Edge found; use the paste-token tab instead",
+      step: "launch",
+      error: "launch: no local Chrome or Edge found; use the paste-token tab instead",
     };
   }
-  const totalTimeoutMs = options.timeoutMs ?? TOTAL_TIMEOUT_MS;
+
+  const display = await startVirtualDisplay();
   const profile = await mkdtemp(join(tmpdir(), "xingchi-login-"));
   const port = await freePort();
+  // Headless only when there is no display to run on: a server without Xvfb
+  // still gets a login attempt (and a step-typed Turnstile failure) instead of
+  // a dialog that cannot start.
+  const headless = process.platform === "linux" && display === null && (process.env["DISPLAY"] ?? "").length === 0;
+  const childEnv = display === null ? process.env : { ...process.env, DISPLAY: display.identifier };
   let child: ChildProcess | null = null;
   let cdp: Cdp | null = null;
+  let step: XingchiLoginStep = "launch";
+  const report = (next: XingchiLoginStep): void => {
+    if (next === step) return;
+    step = next;
+    options.onStep?.(next);
+  };
+  // Read through a call so control-flow analysis does not pin `step` to its
+  // initial value; `report` mutates it from a closure.
+  const phase = (): XingchiLoginStep => step;
   try {
-    // A headless host has no window to show, so the browser must run headless
-    // or it exits immediately. `--no-sandbox` is required there too: the unit
-    // runs under systemd with no user namespace available.
-    const headless = process.platform === "linux" && !process.env["DISPLAY"];
     child = spawn(
       executable,
       [
@@ -451,15 +652,28 @@ async function runLogin(
         "--disable-gpu",
         "--disable-dev-shm-usage",
         "--disable-features=Translate",
+        "--disable-blink-features=AutomationControlled",
+        "--enable-unsafe-swiftshader",
         "--window-size=1000,760",
-        ...(headless ? ["--headless=new", "--no-sandbox"] : []),
+        ...(headless ? ["--headless=new", "--no-sandbox"] : process.platform === "linux" ? ["--no-sandbox"] : []),
         "about:blank",
       ],
-      { stdio: "ignore", windowsHide: true },
+      {
+        stdio: "ignore",
+        windowsHide: true,
+        detached: process.platform !== "win32",
+        env: childEnv,
+      },
     );
-    const target = await waitForTarget(port, Date.now() + TARGET_TIMEOUT_MS);
+
+    const target = await waitForTarget(port, Date.now() + LAUNCH_TIMEOUT_MS);
     if (target === null) {
-      return { ok: false, code: "timeout", error: "browser never exposed a page target" };
+      return stepFailure(
+        "launch",
+        child.exitCode !== null
+          ? `the browser exited immediately (code ${child.exitCode})`
+          : `the browser never exposed a page target within ${LAUNCH_TIMEOUT_MS / 1000}s`,
+      );
     }
     cdp = await Cdp.connect(target);
     await cdp.call("Runtime.enable");
@@ -467,6 +681,19 @@ async function runLogin(
     // The vendor's login posts through axios (XHR), so a `fetch` wrapper never
     // sees it. Network events at the protocol level catch either transport.
     await cdp.call("Network.enable");
+
+    // A headless build advertises `HeadlessChrome`, which the challenge treats
+    // as a bot; a desktop UA is set only when that is what the browser reports.
+    const userAgent = await cdp.evaluate("navigator.userAgent").catch(() => "");
+    if (typeof userAgent === "string" && /headless/i.test(userAgent)) {
+      await cdp
+        .call("Emulation.setUserAgentOverride", {
+          userAgent: DESKTOP_USER_AGENT,
+          acceptLanguage: "en-US,en",
+        })
+        .catch(() => undefined);
+    }
+
     let loginStatus: number | null = null;
     let loginBody = "";
     cdp.on("Network.responseReceived", (params) => {
@@ -486,80 +713,109 @@ async function runLogin(
         })
         .catch(() => undefined);
     });
-    await cdp.call("Page.navigate", { url: LOGIN_URL });
 
-    const startedAt = Date.now();
-    const deadline = startedAt + totalTimeoutMs;
-    const turnstileDeadline = startedAt + TURNSTILE_TIMEOUT_MS;
-    let submittedAt: number | null = null;
-    let awaitingTurnstile = false;
-    while (Date.now() < deadline) {
+    await cdp.call("Page.navigate", { url: LOGIN_URL });
+    report("page_load");
+    let deadline = Date.now() + PAGE_LOAD_TIMEOUT_MS;
+    let lastClickAt = 0;
+    let clickAttempt = 0;
+
+    for (;;) {
       await delay(POLL_INTERVAL_MS);
-      const raw = await cdp.evaluate(READ_STORAGE_JS).catch(() => null);
-      if (typeof raw === "string") {
-        const storage = JSON.parse(raw) as { a?: string | null; r?: string | null };
-        const access = typeof storage.a === "string" ? storage.a.trim() : "";
-        if (access.length > 0) {
-          const claims = jwtClaims(access);
-          if (
-            claims.email !== null &&
-            claims.email.toLowerCase() === email.toLowerCase() &&
-            (claims.expMs === null || claims.expMs > Date.now())
-          ) {
+      const now = Date.now();
+
+      if (child.exitCode !== null && phase() !== "capture") {
+        return stepFailure(step, `the browser exited unexpectedly (code ${child.exitCode})`);
+      }
+
+      const captured = readCapturedSession(await cdp.evaluate(READ_STORAGE_JS).catch(() => null), email);
+      if (captured !== null) return captured;
+
+      if (phase() === "page_load") {
+        const ready = await cdp.evaluate(FORM_READY_JS).catch(() => false);
+        if (ready === true) {
+          report("turnstile");
+          deadline = now + TURNSTILE_TIMEOUT_MS;
+        } else if (now > deadline) {
+          return stepFailure("page_load", `the login form never rendered within ${PAGE_LOAD_TIMEOUT_MS / 1000}s`);
+        }
+        continue;
+      }
+
+      if (phase() === "turnstile") {
+        const tokenLength = await cdp.evaluate(TURNSTILE_TOKEN_JS).catch(() => 0);
+        if (typeof tokenLength === "number" && tokenLength > 0) {
+          const state = await cdp.evaluate(fillScript(email, password)).catch(() => null);
+          if (state === "submitted") {
+            report("submit");
+            deadline = now + SUBMIT_TIMEOUT_MS;
+          } else if (now > deadline) {
+            return stepFailure("submit", "the form would not submit after the Turnstile token arrived");
+          }
+          continue;
+        }
+        if (now - lastClickAt >= CLICK_INTERVAL_MS) {
+          lastClickAt = now;
+          await clickTurnstile(cdp, clickAttempt).catch(() => false);
+          clickAttempt += 1;
+        }
+        // Keep the fields filled while the widget solves; a re-render would
+        // otherwise leave the inputs empty by the time the button enables.
+        await cdp.evaluate(fillScript(email, password)).catch(() => null);
+        if (now > deadline) {
+          return stepFailure(
+            "turnstile",
+            `the Turnstile checkbox never produced a token within ${TURNSTILE_TIMEOUT_MS / 1000}s${
+              headless ? "; this host has no display and no Xvfb, and the challenge fails headless" : ""
+            }`,
+          );
+        }
+        continue;
+      }
+
+      if (phase() === "submit") {
+        if (loginStatus !== null && loginStatus >= 400) {
+          // The refusal body carries the reason: `INVALID_CREDENTIALS` versus
+          // `TURNSTILE_VERIFICATION_FAILED`. Reading it beats guessing from a
+          // toast that has already faded.
+          if (loginStatus === 401 || BAD_CREDENTIALS_PATTERN.test(loginBody)) {
             return {
-              ok: true,
-              email: claims.email,
-              accessToken: access,
-              refreshToken:
-                typeof storage.r === "string" && storage.r.trim().length > 0
-                  ? storage.r.trim()
-                  : null,
-              expiresAt: new Date(claims.expMs ?? Date.now() + 86_400_000).toISOString(),
-              bnd: claims.bnd,
+              ok: false,
+              code: "bad_credentials",
+              step: "submit",
+              error: "submit: the vendor rejected these credentials",
             };
           }
+          if (TURNSTILE_REJECT_PATTERN.test(loginBody)) {
+            return {
+              ok: false,
+              code: "turnstile_failed",
+              step: "submit",
+              error: "submit: the vendor rejected the Turnstile token",
+            };
+          }
+          return stepFailure("submit", `the vendor answered ${loginStatus} for the login request`);
         }
+        if (loginStatus !== null) {
+          report("capture");
+          deadline = now + CAPTURE_TIMEOUT_MS;
+        } else if (now > deadline) {
+          return stepFailure("submit", `the login request never answered within ${SUBMIT_TIMEOUT_MS / 1000}s`);
+        }
+        continue;
       }
-      if (submittedAt === null) {
-        const state = await cdp.evaluate(fillScript(email, password)).catch(() => null);
-        if (state === "submitted") {
-          submittedAt = Date.now();
-          awaitingTurnstile = false;
-        } else if (state === "turnstile-wait") {
-          awaitingTurnstile = true;
-        }
-      } else if (loginStatus !== null && loginStatus >= 400) {
-        // The refusal body carries the reason: `INVALID_CREDENTIALS` versus
-        // `TURNSTILE_VERIFICATION_FAILED`. Reading it beats guessing from a
-        // toast that has already faded.
-        if (loginStatus === 401 || BAD_CREDENTIALS_PATTERN.test(loginBody)) {
-          return {
-            ok: false,
-            code: "bad_credentials",
-            error: "the vendor rejected these credentials",
-          };
-        }
-        if (TURNSTILE_REJECT_PATTERN.test(loginBody)) {
-          return {
-            ok: false,
-            code: "turnstile_failed",
-            error: "the vendor rejected the Turnstile token",
-          };
-        }
-      }
-      if (awaitingTurnstile && submittedAt === null && Date.now() > turnstileDeadline) {
-        return {
-          ok: false,
-          code: "turnstile_failed",
-          error: "the Turnstile checkbox never produced a token",
-        };
+
+      if (now > deadline) {
+        return stepFailure(
+          "capture",
+          `the login answered ${loginStatus ?? "ok"} but localStorage held no session after ${CAPTURE_TIMEOUT_MS / 1000}s`,
+        );
       }
     }
-    return { ok: false, code: "timeout", error: "no session token captured within the timebox" };
   } catch (error) {
-    return { ok: false, code: "timeout", error: String(error).slice(0, 160) };
+    return stepFailure(step, String(error).slice(0, 160));
   } finally {
-    await closeBrowser(cdp, child, profile);
+    await closeBrowser(cdp, child, profile, display);
     cdp?.close();
   }
 }

@@ -37,6 +37,10 @@ const OS_ENV_WHITELIST = new Set([
   "LOCALAPPDATA",
   "XDG_CONFIG_HOME",
   "NODE_ENV",
+  // X11 display selector read by the xingchi vendor-login browser to decide
+  // between a virtual display and headless. A host property, not a gateway
+  // setting, so it belongs beside HOME rather than in `.env.example`.
+  "DISPLAY",
 ]);
 
 /**

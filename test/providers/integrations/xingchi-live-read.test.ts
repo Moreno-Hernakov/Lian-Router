@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mergeXingchiAccounts } from "../../../src/providers/integrations/xingchi/xingchi-account-list";
@@ -94,6 +94,21 @@ describe("xingchi live read (access-token link, no snapshot)", () => {
     expect(vendor.calls).toEqual({ profile: 1, checkin: 1 });
   });
 
+  test("one address read once per pass, however many rows name it", async () => {
+    const merged = mergeXingchiAccounts(
+      [],
+      [LINKED_ROW, { ...LINKED_ROW, id: "acct-session-2", label: "secondary" }],
+      ["ops@example.com"],
+    );
+    expect(merged.accounts).toHaveLength(2);
+    const vendor = stubVendor(ENABLED);
+    const hydrator = createXingchiLiveHydrator(vendor.reads, () => NOW_MS);
+    const { rows } = await hydrator.hydrate(merged.accounts, tokensFor("2026-12-01T12:00:00.000Z"));
+
+    expect(rows.map((row) => row.checkin !== null)).toEqual([true, true]);
+    expect(vendor.calls).toEqual({ profile: 1, checkin: 1 });
+  });
+
   test("expired access token with no refresh token is needs_login, with no vendor call", async () => {
     const merged = mergeXingchiAccounts([], [LINKED_ROW], ["ops@example.com"]);
     const vendor = stubVendor(ENABLED);
@@ -103,6 +118,23 @@ describe("xingchi live read (access-token link, no snapshot)", () => {
     expect(rows[0]!.authState).toBe("needs_login");
     expect(rows[0]!.checkin).toBeNull();
     expect(vendor.calls).toEqual({ profile: 0, checkin: 0 });
+  });
+
+  test("an expired token that can be refreshed is still read, not declared dead", async () => {
+    const merged = mergeXingchiAccounts([], [LINKED_ROW], ["ops@example.com"]);
+    const vendor = stubVendor(ENABLED);
+    const hydrator = createXingchiLiveHydrator(vendor.reads, () => NOW_MS);
+    const tokens = new Map([
+      [
+        "ops@example.com",
+        { access: "cached", refresh: "rt-live", expiresAt: "2026-11-30T00:00:00.000Z" },
+      ],
+    ]);
+    const { rows } = await hydrator.hydrate(merged.accounts, tokens);
+
+    expect(rows[0]!.authState).toBe("ok");
+    expect(rows[0]!.checkin).not.toBeNull();
+    expect(vendor.calls).toEqual({ profile: 1, checkin: 1 });
   });
 
   test("a vendor-disabled check-in is a state, not an unavailable one", async () => {
@@ -115,12 +147,47 @@ describe("xingchi live read (access-token link, no snapshot)", () => {
     expect(rows[0]!.checkin!.enabled).toBe(false);
   });
 
+  test("a forced pass re-reads a row that already carries numbers", async () => {
+    const merged = mergeXingchiAccounts(
+      [
+        {
+          email: "ops@example.com",
+          balance: 1,
+          frozen: 0,
+          totalRecharged: 0,
+          status: "active",
+          checkin: ENABLED,
+          error: null,
+        },
+      ],
+      [LINKED_ROW],
+      ["ops@example.com"],
+    );
+    const vendor = stubVendor(ENABLED);
+    const hydrator = createXingchiLiveHydrator(vendor.reads, () => NOW_MS);
+    const cached = await hydrator.hydrate(merged.accounts, tokensFor("2026-12-01T12:00:00.000Z"));
+    // Nothing was missing, so the pass spent no vendor request.
+    expect(vendor.calls).toEqual({ profile: 0, checkin: 0 });
+    expect(cached.readAt).toBeNull();
+
+    const forced = await hydrator.hydrate(merged.accounts, tokensFor("2026-12-01T12:00:00.000Z"), {
+      force: true,
+    });
+    expect(forced.rows[0]!.balance).toBe(12.5);
+    expect(vendor.calls).toEqual({ profile: 1, checkin: 1 });
+    expect(forced.readAt).toBe("2026-12-01T00:00:00.000Z");
+  });
+
   test("the live read is written back so the timer and the card agree on updatedAt", async () => {
     const dir = await mkdtemp(join(tmpdir(), "xingchi-live-"));
     created.push(dir);
     const file = join(dir, "xingchi-balance.json");
     process.env["XINGCHI_BALANCE_FILE"] = file;
-    expect(await readXingchiBalanceSnapshot()).toBeNull();
+    // Seed an empty snapshot: without a file at the pinned path the reader
+    // falls through to the working tree's data dir and this test would assert
+    // against whatever the host timer last wrote.
+    await writeFile(file, JSON.stringify({ updatedAt: "2026-11-30T00:00:00.000Z", accounts: [] }));
+    expect((await readXingchiBalanceSnapshot())?.accounts).toHaveLength(0);
 
     const merged = mergeXingchiAccounts([], [LINKED_ROW], ["ops@example.com"]);
     const vendor = stubVendor(ENABLED);

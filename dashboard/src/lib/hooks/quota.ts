@@ -755,6 +755,28 @@ export function useXingchiBalance() {
 }
 
 /**
+ * Re-reads every linked session from the vendor, then seeds the snapshot query
+ * with the answer.
+ *
+ * The plain query serves the timer's snapshot, so refetching it could not change
+ * the number the Refresh button showed. This mutation is the operator asking for
+ * the vendor's live balance; it stays opt-in so periodic polling never fans out
+ * into one vendor call per account.
+ */
+export function useRefreshXingchiBalance() {
+  const queryClient = useQueryClient();
+  return useMutation<XingchiBalanceResponse, ApiErrorShape, void>({
+    mutationFn: () => consoleRequest<XingchiBalanceResponse>("/quota/xingchi-balance?live=1"),
+    onSuccess: (data) => {
+      queryClient.setQueryData(queryKeys.quota.xingchiBalance(), data);
+    },
+    onSettled: async () => {
+      await queryClient.invalidateQueries({ queryKey: queryKeys.quota.xingchiBalance() });
+    },
+  });
+}
+
+/**
  * Runs the xingchi daily check-in. Omitting `email` walks every account; the
  * route reports per-account outcomes so one failure does not hide the rest.
  */
