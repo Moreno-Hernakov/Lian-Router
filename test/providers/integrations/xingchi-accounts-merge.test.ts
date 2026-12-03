@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mergeXingchiAccounts } from "../../../src/providers/integrations/xingchi/xingchi-account-list";
+import { mergeXingchiAccounts, sumUniqueXingchiBalance } from "../../../src/providers/integrations/xingchi/xingchi-account-list";
 import type { XingchiBalanceSnapshotAccount } from "../../../src/providers/integrations/xingchi/xingchi-balance-snapshot";
 
 const SESSION_ROW: XingchiBalanceSnapshotAccount = {
@@ -165,5 +165,64 @@ describe("xingchi session binding", () => {
     expect(after.accounts[0]!.balance).toBe(42.5);
     expect(after.unboundSessions).toHaveLength(0);
     expect(after.total).toBe(1);
+  });
+});
+
+describe("xingchi post-hydration balance aggregation", () => {
+  test("counts two account rows for one vendor session once", () => {
+    const rows = [
+      { balance: 7485.53, vendorSessionId: "session-a", providerAccountId: "key-a" },
+      { balance: 7485.53, vendorSessionId: "session-a", providerAccountId: "key-b" },
+    ];
+    expect(sumUniqueXingchiBalance(rows)).toBe(7485.53);
+  });
+
+  test("sums distinct vendor sessions separately", () => {
+    const rows = [
+      { balance: 100, vendorSessionId: "session-a", email: "same@example.test" },
+      { balance: 200, vendorSessionId: "session-b", email: "same@example.test" },
+    ];
+    expect(sumUniqueXingchiBalance(rows)).toBe(300);
+  });
+
+  test("uses the first row as canonical for repeated identities with different balances", () => {
+    const rows = [
+      { balance: null, vendorSessionId: "session-a" },
+      { balance: 7485.53, vendorSessionId: "session-a" },
+      { balance: 20, legacyAccountEmail: "ops@example.test" },
+      { balance: 30, legacyAccountEmail: " OPS@example.test " },
+    ];
+    expect(sumUniqueXingchiBalance(rows)).toBe(20);
+  });
+
+  test("deduplicates normalized tenant-bound legacy account emails", () => {
+    const rows = [
+      { balance: 7485.53, legacyAccountEmail: " OPS@example.test " },
+      { balance: 7485.53, legacyAccountEmail: "ops@example.test" },
+      { balance: 7, email: "ops@example.test" },
+      { balance: 9, email: "ops@example.test" },
+    ];
+    expect(sumUniqueXingchiBalance(rows)).toBe(7485.53 + 7 + 9);
+  });
+
+  test("uses provider ids as fallback and does not merge anonymous rows", () => {
+    const rows = [
+      { balance: 4, providerAccountId: "key-a" },
+      { balance: 40, providerAccountId: "key-a" },
+      { balance: 5, providerAccountId: "key-b" },
+      { balance: 10, providerAccountId: null },
+      { balance: 20, providerAccountId: null },
+    ];
+    expect(sumUniqueXingchiBalance(rows)).toBe(39);
+  });
+
+  test("null balances add zero while normalized tenant-bound emails deduplicate", () => {
+    const rows = [
+      { balance: 7485.53, legacyAccountEmail: "ops@example.test" },
+      { balance: null, legacyAccountEmail: " OPS@example.test " },
+      { balance: null, providerAccountId: "unknown-key-a" },
+      { balance: 3, providerAccountId: "unknown-key-b" },
+    ];
+    expect(sumUniqueXingchiBalance(rows)).toBe(7488.53);
   });
 });

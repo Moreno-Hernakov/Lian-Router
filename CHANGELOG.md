@@ -1,6 +1,62 @@
 # Changelog
 
+## 2.4.23
+
+### Xingchi import grouping, scoped login actions, and a faster probe
+
+- **Import chips name the vendor group.** The import-existing-keys dialog shows
+  each key's vendor group as a chip (`openAI`, `claude`, …) and adds a section
+  heading when the listing spans more than one group. The group is display-only
+  and is never used as an ID.
+- **The shared-vendor block is a disclosure.** "N keys share this vendor
+  account" is now collapsed by default, with correct singular and plural
+  wording at the counts people actually reach.
+- **Login actions are provider-scoped.** `Login with browser` and
+  `Register Account` no longer render on non-xingchi provider pages from a
+  cached capability.
+- **The probe spends 32 tokens, not 1024.** Xingchi probe latency dropped after
+  cutting the output budget from 1024 to 32 tokens, moving reasoning effort from
+  medium to minimal, and retrying empty content at 256 instead of 1024.
+  Truncated reasoning or text now counts as proof the model answered. Median
+  latency is 11.57 s against the previous 116.9 s.
+- **`joinUrl` stops doubling the version segment.** A base ending in `/v1` no
+  longer gains a second `/v1` from `/v1/responses`, and a vendor
+  `404 type:"model_not_found"` fails over to an account that lists the model.
+
 ## Unreleased
+
+### Xingchi redemption and Dedicated balance separation
+
+The tenant quota API now redeems codes through the SPA-resolved `/api/v1/redeem` endpoint using the tenant-owned session’s stored access token, with bounded single-shot requests and sanitized allowlisted results. Redemption remains separate from the Dedicated-only dialog, which shows on-demand vendor-reported quota rather than topbar-verified currency; ASTRA model context/output/capability metadata is unchanged. No live vendor requests were made.
+### Optional Telegram promotion after registration
+
+After the vendor confirms a new Xingchi registration, the dialog offers the owner’s Telegram promotion instructions before API-key creation. Opening the bot is explicit and uses the authenticated same-origin redirect. Continuing or choosing “Not now” does not require joining a channel; key creation still waits for cancellation of the temporary registration flow, while the verified saved session remains available.
+### Xingchi keys grouped by vendor account
+
+Provider-detail accounts now use independent vendor dropdowns with connection state and saved API-key counts. Keys join only by `vendorSessionId`; manual or unmatched keys remain in an Unlinked API keys group instead of disappearing or matching by email. Compact nested rows retain existing selection/export and per-key controls behind progressive disclosure; session actions, balance primary controls, and other providers are unchanged.
+
+### Xingchi vendor-key import
+
+Connected vendor-account rows now preview existing vendor key names before importing. Nothing is selected by default; only explicitly checked, available key IDs are submitted. Cancel saves nothing, unavailable keys cannot be selected, and retries reopen selection rather than importing all keys. Metadata and outcome views never expose key secrets; imported keys retain tenant-scoped fingerprint deduplication.
+
+Saved Xingchi vendor rows now offer local-session-only **Hapus** confirmation and same-identity **Reconnect**. Session operations serialize through confirmation and browser-flow completion; reconnect refreshes session/account/quota caches before closing, handles cancellation and status-read failures explicitly, and never creates a key. Import failures now distinguish trusted authentication, network, and unsupported-list-format codes rather than assuming every failure needs sign-in.
+
+### Xingchi API-key onboarding
+
+The provider detail flow can now open an isolated local browser for a manually completed Xingchi sign-in, select account-available groups, configure a key, and save it to the signed-in tenant through the encrypted provider-account store. Flow access is bound to the observed loopback peer, tenant, and console principal; raw vendor credentials remain server-side. Verified with focused mocked routes, disposable PostgreSQL persistence, and a local browser launch/cancel smoke (no live sign-in).
+
+
+### Xingchi primary accounts retain unselected fallback accounts
+
+Accounts can be independently selected as primary using the persisted `isPrimary`
+account patch. Eligible selected accounts are tried before unselected accounts for
+the requested model, with the existing provider strategy within each tier. Fallback
+round-robin advances only when fallback is reserved; tenant ownership, account health,
+model catalogs, egress bindings, retry policy, and attempt budgets are unchanged.
+An additive migration preserves existing accounts with no primary selected.
+
+The primary toggle now sits directly after each vendor balance and before Stats, not in a separate routing list. `Jadikan utama` / `Utama` updates every tenant-owned key verified by vendor-session or explicit account IDs, without email/label matching or clearing other primary accounts. Partial saves remain visible and retry the same intended state; child-key Link controls and auto daily are unchanged.
+The balance total counts each vendor login once, even when multiple API keys share it.
 
 ### A passing probe clears the cooldown that blocked `/v1`
 

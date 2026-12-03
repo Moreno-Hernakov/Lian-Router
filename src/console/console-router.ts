@@ -162,6 +162,7 @@ export function createConsoleRouter(deps: ConsoleApiCompositionDeps): Elysia {
     );
   const ctx: ConsoleDomainContext = {
     db,
+    resolvePeerAddress: deps.resolvePeerAddress ?? (() => null),
     accessResolver,
     auditRecorder,
     oauthRefreshService: deps.oauthRefreshService,

@@ -98,6 +98,40 @@ interface SessionView {
   readonly snap: XingchiBalanceSnapshotAccount | undefined;
 }
 
+/**
+ * Sums one balance per vendor identity after rows have been hydrated. Legacy
+ * emails are supplied only after the caller verifies tenant-owned bindings.
+ * When identity is absent, provider account IDs are the fallback; anonymous
+ * rows remain distinct. The first row in stable order is canonical.
+ */
+export function sumUniqueXingchiBalance(
+  rows: readonly {
+    readonly balance: number | null;
+    readonly vendorSessionId?: string | null;
+    readonly legacyAccountEmail?: string | null;
+    readonly providerAccountId?: string | null;
+  }[],
+): number {
+  const counted = new Set<string>();
+  let total = 0;
+  let anonymous = 0;
+  for (const row of rows) {
+    const sessionId = row.vendorSessionId?.trim();
+    const email = row.legacyAccountEmail?.trim().toLowerCase();
+    const accountId = row.providerAccountId?.trim();
+    const key = sessionId
+      ? `session:${sessionId}`
+      : email
+        ? `email:${email}`
+        : accountId
+          ? `account:${accountId}`
+          : `anonymous:${anonymous++}`;
+    if (counted.has(key)) continue;
+    counted.add(key);
+    total += row.balance ?? 0;
+  }
+  return total;
+}
 export function mergeXingchiAccounts(
   snapshotAccounts: readonly XingchiBalanceSnapshotAccount[],
   stored: readonly XingchiStoredAccount[],
@@ -157,6 +191,7 @@ export function mergeXingchiAccounts(
       error: snap?.error ?? null,
     });
   }
+
 
   // A session counted once: two rows naming the same address are a duplicate
   // key, and the vendor balance belongs to the account, not to the row.

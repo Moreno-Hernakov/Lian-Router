@@ -232,6 +232,7 @@ export function classifyUpstreamFailure(error: unknown): UpstreamFailurePolicy {
   const providerCode = typeof error.details.providerCode === "string" ? error.details.providerCode : undefined;
   const providerId = typeof error.details.providerId === "string" ? error.details.providerId : undefined;
   const credentialEvidence = error.details.credentialEvidence === true || error.details.accountScope === true;
+  const clientPolicyDenial = error.details.clientPolicyDenial === true || (error.status === 403 && providerCode?.trim().toLowerCase() === "client_not_allowed");
   // A 429 states what it limited; that answer outranks the generic
   // credential/default split, because it decides whether the account is parked
   // (so routing tries another one) or the egress is (so routing tries another
@@ -250,7 +251,7 @@ export function classifyUpstreamFailure(error: unknown): UpstreamFailurePolicy {
   // already lands in the 500..504 band: the code is what the attempt loop and
   // the operator read, and a later status change must not silently make an
   // empty stop terminal for the whole request.
-  const retryable = error.code === "capability_unsupported" || error.code === "model_not_found" || error.code === "admission_unavailable" || error.code === "capacity_exhausted" || error.code === "accounts_unavailable" || error.code === "quota_exceeded" || error.code === "authentication_failed" || error.code === "proxy_auth_required" || error.code === "upstream_empty_completion" || error.status === 401 || error.status === 403 || error.status === 429 || (error.status >= 500 && error.status <= 504);
+  const retryable = !clientPolicyDenial && (error.code === "capability_unsupported" || error.code === "model_not_found" || error.code === "admission_unavailable" || error.code === "capacity_exhausted" || error.code === "accounts_unavailable" || error.code === "quota_exceeded" || error.code === "authentication_failed" || error.code === "proxy_auth_required" || error.code === "upstream_empty_completion" || error.status === 401 || error.status === 403 || error.status === 429 || (error.status >= 500 && error.status <= 504));
   return {
     retryable,
     mutatesAccount: error.origin === "upstream" && scope === "account",
@@ -317,6 +318,34 @@ const CONTEXT_LENGTH_CODES: ReadonlySet<string> = new Set([
 ]);
 
 /** True when an upstream error body names a context-window overflow. */
+/**
+ * Whether an upstream 404 body itself declares "this model is not served here".
+ *
+ * `statusToGatewayErrorCode` deliberately maps every 404 to `invalid_request`
+ * because a status alone cannot tell a model miss from a route miss. Some
+ * providers do say which one it is, in a structured field rather than prose:
+ * xingchi answers
+ * `{"error":{"message":"Model \"gpt-6-astra\" is not supported by any
+ * configured account in this group","type":"model_not_found"}}`.
+ *
+ * That is a statement about the *account*, not the request: a sibling account
+ * on the same provider may well serve the model, so the failure must be
+ * retryable and the failover must move on. Reading the structured `type`/`code`
+ * keeps the taxonomy's rule — never parse free-text messages — and leaves a
+ * generic 404 (`type` absent, route-level miss) on the non-retryable
+ * `invalid_request` path where it belongs.
+ */
+const MODEL_NOT_FOUND_CODES: ReadonlySet<string> = new Set(["model_not_found", "model_not_supported"]);
+
+export function isModelNotFoundFailure(body: unknown): boolean {
+  if (!isRecord(body)) return false;
+  const envelope = isRecord(body.error) ? body.error : body;
+  for (const candidate of [envelope.type, envelope.code, body.type, body.code]) {
+    if (typeof candidate === "string" && MODEL_NOT_FOUND_CODES.has(candidate.trim().toLowerCase())) return true;
+  }
+  return false;
+}
+
 export function isContextLengthFailure(body: unknown): boolean {
   if (!isRecord(body)) return false;
   const envelope = isRecord(body.error) ? body.error : body;
@@ -421,6 +450,9 @@ const EGRESS_SCOPED_PROVIDER_IDS: Readonly<Record<string, true>> = { opencodeft:
  * without credential evidence: only the (account, model) pair is refused.
  */
 const MODEL_SCOPED_DENIAL_CODES: Readonly<Record<string, true>> = { client_not_allowed: true };
+
+/** Xingchi's stable prose markers for a denied request-client class. */
+const XINGCHI_CLIENT_POLICY_PHRASES = /仅支持编程客户端使用|第三方聊天客户端暂不支持/i;
 
 /**
  * Whether this provider's quota is keyed on the source address rather than a
@@ -593,11 +625,25 @@ export async function mapUpstreamHttpError(
   // `providerStatus` below keeps the literal upstream status for diagnostics.
   const contextLength = isContextLengthFailure(parsedBody);
   const channelVerification = isChannelVerificationFailure(parsedBody, response.status);
+  const xingchiClientPolicyDenial =
+    response.status === 403 &&
+    providerId.trim().toLowerCase() === "xingchi" &&
+    XINGCHI_CLIENT_POLICY_PHRASES.test(extractUpstreamMessage(parsedBody ?? text));
+  const structuredClientDenial =
+    response.status === 403 &&
+    (xingchiClientPolicyDenial || (providerCode !== undefined && Object.hasOwn(MODEL_SCOPED_DENIAL_CODES, providerCode.trim().toLowerCase())));
+  // A 404 whose own body names a model miss is the one 404 that is retryable:
+  // another account on this provider may serve the model, so the attempt loop
+  // must be allowed to try it. Every other 404 keeps `invalid_request`.
+  const modelNotFound =
+    response.status === 404 && isModelNotFoundFailure(parsedBody ?? text);
   const code: GatewayErrorCode = channelVerification
     ? "invalid_request"
     : contextLength
       ? "context_length_exceeded"
-      : statusToGatewayErrorCode(response.status);
+      : modelNotFound
+        ? "model_not_found"
+        : statusToGatewayErrorCode(response.status);
   const status = contextLength ? 413 : response.status;
   const extracted = extractUpstreamMessage(parsedBody ?? text);
   // Parsed before the message because the free-tier text states the cooldown
@@ -606,11 +652,13 @@ export async function mapUpstreamHttpError(
   const message = (
     channelVerification
       ? "CodeBuddy channel verification failed (11128 \"conversation id missing\"): the upstream gateway requires the X-Conversation-ID / X-Conversation-Request-ID / X-Conversation-Message-ID header family on every request. If this appears, the gate likely changed (e.g. a new required header)."
-      : response.status === 429
-        ? openCodeFreeTierMessage(rateLimitScope, identifiers, retryAfterMs, evidence.poolLeased) ?? (extracted.length > 0 ? extracted : text.trim() || `Provider returned HTTP ${status}.`)
-        : extracted.length > 0
-          ? extracted
-          : text.trim() || `Provider returned HTTP ${status}.`
+      : xingchiClientPolicyDenial
+        ? `Unsupported client: ${extracted}`
+        : response.status === 429
+          ? openCodeFreeTierMessage(rateLimitScope, identifiers, retryAfterMs, evidence.poolLeased) ?? (extracted.length > 0 ? extracted : text.trim() || `Provider returned HTTP ${status}.`)
+          : extracted.length > 0
+            ? extracted
+            : text.trim() || `Provider returned HTTP ${status}.`
   ).slice(0, MAX_UPSTREAM_ERROR_BYTES).replace(/[\r\n]+/g, " ");
   const requestId = upstreamRequestId(response.headers);
   // A spent free-tier allowance is attributed to the client handle the request
@@ -624,15 +672,8 @@ export async function mapUpstreamHttpError(
     response.status === 429 &&
     rateLimitScope === "network" &&
     identifiers.includes(FREE_TIER_GATE_IDENTIFIER);
-  // A 403 is normally proof the credential itself was rejected. When the
-  // provider's own code names a model-scoped denial, it is proof of the
-  // opposite: the key is fine and this model id is not in its group. Reporting
-  // it as credential evidence would park the account and take every model it
-  // really serves out of rotation.
-  const modelScopedDenial =
-    response.status === 403 &&
-    providerCode !== undefined &&
-    Object.hasOwn(MODEL_SCOPED_DENIAL_CODES, providerCode.trim().toLowerCase());
+  // These known client/model denials preserve the upstream 403 and message but
+  // do not prove the account credential was rejected.
   throw new GatewayError(code, status, message, {
     providerId,
     providerStatus: response.status,
@@ -642,9 +683,10 @@ export async function mapUpstreamHttpError(
     ...(retryAfterMs === null || retryAfterMs === undefined ? {} : { retryAfterMs }),
     ...(response.status === 429 ? { rateLimitScope } : {}),
     ...(freeTierAllowanceExhausted ? { freeTierAllowanceExhausted: true } : {}),
-    ...(response.status === 401 || (response.status === 403 && !modelScopedDenial)
+    ...(response.status === 401 || (response.status === 403 && !structuredClientDenial)
       ? { credentialEvidence: true }
       : {}),
+    ...(xingchiClientPolicyDenial ? { clientPolicyDenial: true } : {}),
   }, response.status === 407 ? "network" : "upstream");
 }
 

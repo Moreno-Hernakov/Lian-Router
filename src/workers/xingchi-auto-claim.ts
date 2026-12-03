@@ -17,14 +17,16 @@
  * +08:00, and keying the retry marker on UTC would hold an account for eight
  * hours after its grant went live again.
  */
-import { sql } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
+import { ownedXingchiLegacyEmails, refreshOwnedXingchiLegacySessions } from "../providers/integrations/xingchi/xingchi-legacy-scope";
+import { DrizzleXingchiVendorSessionStore } from "../providers/integrations/xingchi/xingchi-vendor-session-store";
 import type { LianRouterDatabase } from "../persistence/postgres";
-import { consoleSettings } from "../persistence/schema";
+import { consoleSettings, providerAccounts } from "../persistence/schema";
 import { bumpSettingsRevision } from "../persistence/tenant-preferences";
 import { log } from "../observability/logger";
 import {
   claimCheckin,
-  refreshAllAccounts,
+  refreshAccount,
 } from "../providers/integrations/xingchi/xingchi-session";
 import {
   readXingchiBalanceSnapshot,
@@ -131,11 +133,29 @@ function isDue(
 
 /** Refreshes every session once, then claims each due account. Errors stay per-account. */
 async function attemptAutoClaim(db: LianRouterDatabase): Promise<void> {
+  const settings = await db.select({tenantId:consoleSettings.tenantId,preferences:consoleSettings.preferences}).from(consoleSettings);
+  const tenantStore = new DrizzleXingchiVendorSessionStore(db);
+  for (const setting of settings) {
+    if (!setting.tenantId || setting.preferences?.xingchiAutoClaim !== true) continue;
+    const today=vendorDayKey(Date.now());
+    for (const session of await tenantStore.list(setting.tenantId)) {
+      const identityKey=`tenant:${setting.tenantId}:${session.id}`;
+      if (attemptedOnDay.get(identityKey)===today) continue;
+      const token=await tenantStore.usableToken(setting.tenantId,session.id);
+      attemptedOnDay.set(identityKey,today);
+      if (token!==null) await claimCheckin(token.email,token.access).catch(()=>undefined);
+    }
+  }
   if (!(await readXingchiAutoClaim(db))) return;
+  const optedInTenants=new Set(settings.filter(setting=>setting.preferences?.xingchiAutoClaim===true&&setting.tenantId!==null).map(setting=>setting.tenantId));
+  const legacyRows=await db.select({tenantId:providerAccounts.tenantId,vendorSessionId:providerAccounts.vendorSessionId,email:providerAccounts.accountEmail}).from(providerAccounts).where(and(eq(providerAccounts.providerId,"xingchi"),isNull(providerAccounts.vendorSessionId)));
+  const enabledTenantIds=new Set([...optedInTenants].filter((id): id is string=>id!==null));
+  const authorizedLegacyEmails=new Set(ownedXingchiLegacyEmails(legacyRows,enabledTenantIds));
+  if(authorizedLegacyEmails.size===0)return;
   const nowMs = Date.now();
   const day = vendorDayKey(nowMs);
   const snapshot = await readXingchiBalanceSnapshot();
-  const accounts = snapshot?.accounts ?? [];
+  const accounts = (snapshot?.accounts ?? []).filter(row=>authorizedLegacyEmails.has(row.email.trim().toLowerCase()));
 
   if (accounts.length === 0) {
     if (attemptedOnDay.get("*") === day) return;
@@ -152,7 +172,7 @@ async function attemptAutoClaim(db: LianRouterDatabase): Promise<void> {
       accounts.length === 0 ? "snapshot unavailable" : `${accounts.filter((a) => isDue(a, nowMs, day)).length} account(s) due`
     }`,
   );
-  const outcomes = await refreshAllAccounts();
+  const outcomes = await refreshOwnedXingchiLegacySessions(legacyRows,enabledTenantIds,async email=>await refreshAccount(email)??{email,access:null,error:"Session needs sign-in"});
   const accessByEmail = new Map(
     outcomes
       .filter((outcome) => outcome.access !== null)

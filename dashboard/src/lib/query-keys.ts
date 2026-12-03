@@ -157,6 +157,14 @@ export const queryKeys = {
       ["console", "quota", "xingchi-account-stats", email] as const,
     xingchiAutoClaim: () => ["console", "quota", "xingchi-auto-claim"] as const,
     xingchiLinkOptions: () => ["console", "quota", "xingchi-account-link"] as const,
+    xingchiVendorSessions: () => ["console", "quota", "xingchi-vendor-sessions"] as const,
+    xingchiVendorKeys: (sessionId: string) => ["console", "quota", "xingchi-vendor-sessions", sessionId, "keys"] as const,
+    xingchiKeyCreationCapabilities: () =>
+      ["console", "quota", "xingchi-key-creation-capabilities"] as const,
+    xingchiKeyCreationFlow: (flowId: string) =>
+      ["console", "quota", "xingchi-key-creation-flow", flowId] as const,
+    xingchiKeyCreationOptions: (flowId: string) =>
+      ["console", "quota", "xingchi-key-creation-flow", flowId, "options"] as const,
   },
   studio: {
     sessions: ["console", "studio", "sessions"] as const,

@@ -2,10 +2,12 @@ import { consoleRequest } from "../api";
 import type { ApiErrorShape } from "../api";
 import { queryKeys } from "../query-keys";
 import { querySignal } from "./common";
+import type { XingchiVendorSessionListResponse } from "../../../../src/console/quota/xingchi-key-creation-contracts";
 import {
   runAccountCheckinBatch,
   type BulkCheckinSummary,
 } from "../account-checkin-batch";
+import { useRef } from "react";
 import {
   useInfiniteQuery,
   useMutation,
@@ -681,6 +683,8 @@ export interface XingchiAccountBalance {
   readonly email: string | null;
   readonly label: string | null;
   readonly providerAccountId: string | null;
+  /** Stable tenant-owned vendor identity supplied by linked-session balance rows. */
+  readonly vendorSessionId?: string | null;
   readonly auth: XingchiAccountAuth;
   readonly balance: number | null;
   readonly frozen: number | null;
@@ -738,6 +742,83 @@ export interface XingchiCheckinOutcome {
 export interface XingchiCheckinResponse {
   readonly ok: boolean;
   readonly results: readonly XingchiCheckinOutcome[];
+}
+
+export interface XingchiRedeemResponse {
+  readonly type: "balance" | "admin_balance" | "concurrency" | "admin_concurrency" | "subscription";
+  readonly value: number;
+  readonly message: string;
+  readonly new_balance?: number;
+  readonly new_concurrency?: number;
+  readonly group_name?: string;
+  readonly validity_days?: number;
+}
+
+export interface XingchiRedeemMutation {
+  readonly isPending: boolean;
+  readonly redeem: (code: string) => Promise<XingchiRedeemResponse>;
+}
+
+/** Keep one-time codes out of React Query mutation variables. */
+export function useRedeemXingchiCode(vendorSessionId: string, email: string | null): XingchiRedeemMutation {
+  const queryClient = useQueryClient();
+  const input = useRef<string | null>(null);
+  const submitting = useRef(false);
+  const mutation = useMutation<XingchiRedeemResponse, ApiErrorShape, void>({
+    retry: false,
+    gcTime: 0,
+    mutationFn: () => {
+      const code = input.current;
+      input.current = null;
+      if (!code || !vendorSessionId) throw new Error("A vendor session and code are required.");
+      return consoleRequest<XingchiRedeemResponse>("/quota/xingchi-redeem", {
+        method: "POST",
+        body: JSON.stringify({ vendorSessionId, code }),
+      });
+    },
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.quota.xingchiBalance() }),
+        ...(email ? [queryClient.invalidateQueries({ queryKey: queryKeys.quota.xingchiAccountStats(email) })] : []),
+        queryClient.invalidateQueries({ queryKey: queryKeys.quota.all }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.providers.all }),
+      ]);
+    },
+  });
+  return {
+    isPending: mutation.isPending,
+    redeem: async (code) => {
+      if (submitting.current) throw new Error("A redemption is already pending.");
+      submitting.current = true;
+      input.current = code.trim();
+      try {
+        return await mutation.mutateAsync();
+      } finally {
+        input.current = null;
+        submitting.current = false;
+        mutation.reset();
+      }
+    },
+  };
+}
+
+export type {
+  XingchiVendorSessionResponse,
+  XingchiVendorSessionListResponse,
+} from "../../../../src/console/quota/xingchi-key-creation-contracts";
+
+/** Lists the vendor sessions this tenant has saved, for the sessions list. */
+export function useXingchiVendorSessions(enabled = true) {
+  return useQuery<XingchiVendorSessionListResponse, ApiErrorShape>({
+    queryKey: queryKeys.quota.xingchiVendorSessions(),
+    queryFn: (context) =>
+      consoleRequest<XingchiVendorSessionListResponse>("/quota/xingchi-vendor-sessions", {
+        signal: querySignal(context),
+      }),
+    enabled,
+    staleTime: 30_000,
+    retry: false,
+  });
 }
 
 /** Reads the cached xingchi balance snapshot. */

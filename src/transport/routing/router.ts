@@ -353,14 +353,16 @@ export class ReservationManager {
 export class RoundRobinState {
   private idx = 0;
   private servedByCurrent = 0;
-  next(candidates: readonly RouteCandidate[], rotateCount: number): RouteCandidate | undefined {
+  next(candidates: readonly RouteCandidate[], rotateCount: number, advance = true): RouteCandidate | undefined {
     if (candidates.length === 0) return undefined;
     const safeCount = Math.max(1, Math.min(1000, Math.trunc(rotateCount)));
     const c = candidates[this.idx % candidates.length];
-    this.servedByCurrent += 1;
-    if (this.servedByCurrent >= safeCount) {
-      this.idx = (this.idx + 1) % 1000000;
-      this.servedByCurrent = 0;
+    if (advance) {
+      this.servedByCurrent += 1;
+      if (this.servedByCurrent >= safeCount) {
+        this.idx = (this.idx + 1) % 1000000;
+        this.servedByCurrent = 0;
+      }
     }
     return c;
   }
@@ -444,13 +446,15 @@ export class RoutingEngine {
     run: RouteCandidate[],
     settings: ProviderRoutingSetting | undefined,
     tid: string | null,
+    tier?: "primary" | "fallback",
+    advance = true,
   ): RouteCandidate[] {
-    if (!settings || !settings.enabled || settings.strategy === "fallback") {
+    if (run.length <= 1 || !settings || !settings.enabled || settings.strategy === "fallback") {
       return [...run];
     }
-    const rrKey = `${tid ?? "__global__"}::${run[0]!.provider_id}`;
+    const rrKey = `${tid ?? "__global__"}::${run[0]!.provider_id}${tier ? `::${run[0]!.model_id}::${tier}` : ""}`;
     const rr = this.getProviderRoundRobin(rrKey);
-    const chosen = rr.next(run, settings.rotateCount);
+    const chosen = rr.next(run, settings.rotateCount, advance);
     if (!chosen) return [...run];
     const idx = run.indexOf(chosen);
     if (idx <= 0) return [...run];
@@ -461,9 +465,10 @@ export class RoutingEngine {
     eligible: readonly RouteCandidate[],
     snapshot: RouteSnapshot,
     tid: string | null,
+    primaryRuns: ReadonlySet<string>,
+    deferredRotations: Map<RouteCandidate, () => void>,
   ): RouteCandidate[] {
     if (eligible.length <= 1) return [...eligible];
-    if (!snapshot.providerRouting) return [...eligible];
     const result: RouteCandidate[] = [];
     let i = 0;
     while (i < eligible.length) {
@@ -478,8 +483,24 @@ export class RoutingEngine {
       const run = eligible.slice(i, j);
       if (run.length > 1) {
         const settings = this.resolveProviderRouting(snapshot, cur.provider_id, tid);
-        const reordered = this.reorderRun([...run], settings, tid);
-        result.push(...reordered);
+        if (primaryRuns.has(runKey)) {
+          const primaries = run.filter((candidate) => candidate.is_primary);
+          const fallback = run.filter((candidate) => !candidate.is_primary);
+          result.push(...this.reorderRun(primaries, settings, tid, "primary"));
+          result.push(...this.reorderRun(fallback, settings, tid, "fallback", false));
+          if (fallback.length > 1 && settings?.enabled && settings.strategy === "round_robin") {
+            let consumed = false;
+            const advance = () => {
+              if (consumed) return;
+              consumed = true;
+              const key = `${tid ?? "__global__"}::${cur.provider_id}::${cur.model_id}::fallback`;
+              this.getProviderRoundRobin(key).next(fallback, settings.rotateCount);
+            };
+            for (const candidate of fallback) deferredRotations.set(candidate, advance);
+          }
+        } else {
+          result.push(...this.reorderRun(run, settings, tid));
+        }
       } else {
         result.push(...run);
       }
@@ -543,7 +564,11 @@ export class RoutingEngine {
       if (eligible.length === 0)
         throw capabilityUnsupportedError(requiredCapabilities.join(", "));
     }
-    eligible = this.applyProviderRouting(eligible, snapshot, tid);
+    const primaryRuns = new Set(matching
+      .filter((candidate) => candidate.provider_id === "xingchi" && candidate.is_primary)
+      .map((candidate) => `${candidate.provider_id}::${candidate.model_id}`));
+    const deferredRotations = new Map<RouteCandidate, () => void>();
+    eligible = this.applyProviderRouting(eligible, snapshot, tid, primaryRuns, deferredRotations);
     const chosen = eligible[0]!;
     return {
       revision: snapshot.revision,
@@ -551,6 +576,9 @@ export class RoutingEngine {
       requested_model: requestedModel,
       resolved_model: resolved.model,
       provider_id: chosen.provider_id,
+      ...(deferredRotations.size > 0 ? {
+        on_reserve: (candidate: RouteCandidate) => deferredRotations.get(candidate)?.(),
+      } : {}),
     };
   }
 
@@ -621,7 +649,10 @@ export class RoutingEngine {
   async reserve(plan: RoutePlan): Promise<Reservation> {
     for (const candidate of plan.candidates) {
       const admitted = await this.admission.admit(candidate);
-      if (admitted.admitted) return this.reservations.acquire(candidate, plan.revision);
+      if (admitted.admitted) {
+        plan.on_reserve?.(candidate);
+        return this.reservations.acquire(candidate, plan.revision);
+      }
     }
     throw capacityExhaustedError();
   }

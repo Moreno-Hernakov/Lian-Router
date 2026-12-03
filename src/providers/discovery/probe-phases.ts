@@ -30,7 +30,7 @@ import {
   supportedWireFamiliesForProvider,
   type ProviderWireContext,
 } from "./probe-wire";
-import { accountServesModel } from "./account-catalog";
+import { accountCatalogModelIds, accountServesModel } from "./account-catalog";
 import { OpenAICompatibleAdapter } from "../compatible-adapter";
 import { resolveByokWireProfile, stripEndpointBasePath } from "../operations/byok-wire-profile";
 import { recordAccountFailure, recordAccountSuccess } from "../operations/account-health-service";
@@ -305,6 +305,18 @@ export async function selectProbeAccount(args: {
       ? healthyAccounts
       : healthyAccounts.filter((row) => accountServesModel(row.modelCatalog, modelId))
   ).sort((left, right) => {
+    // An account that positively lists the model outranks one whose catalog is
+    // empty. `accountServesModel` treats an empty catalog as "serves anything"
+    // for back-compat with rows that were never synced, but that is a guess,
+    // and a guess must not be dialed before an account that states the fact.
+    // Without this a stale empty-catalog row sorted first and the probe spent
+    // its failover budget on accounts the vendor does not serve the model from.
+    if (modelId !== undefined) {
+      const leftLists = accountCatalogModelIds(left.modelCatalog).includes(modelId);
+      const rightLists = accountCatalogModelIds(right.modelCatalog).includes(modelId);
+      const listingRank = Number(rightLists) - Number(leftLists);
+      if (listingRank !== 0) return listingRank;
+    }
     // Tenant-owned rows win over shared ones, then the least-recently-failed
     // and least-failed rows: a pooled provider can hold many accounts the
     // upstream has already restricted, and always starting from the same
@@ -398,6 +410,33 @@ export interface ProbeReasoning {
   summary_mode: "auto" | "concise" | "detailed";
 }
 
+/**
+ * Output budget a probe asks for.
+ *
+ * A probe only has to prove the model answers, but on the Responses wire
+ * `max_output_tokens` also bounds the reasoning pass: a model handed 1024
+ * tokens of room thinks until it hits the cap instead of stopping at the one
+ * sentence the prompt asks for. That budget was the dominant cost on xingchi's
+ * `gpt-6.1-sol` / `gpt-6-astra` probes (~90-117 s measured locally and on the
+ * VPS). 32 tokens is enough for a short identity answer and ends the run early
+ * when the model would rather keep thinking — `computeProbeVerdict` already
+ * counts a `length`-capped run that produced reasoning as a pass, so a
+ * reasoning model that never reaches visible text is still reported as working.
+ */
+export const PROBE_MAX_OUTPUT_TOKENS = 32;
+
+/**
+ * Effort a probe asks for when the caller names none.
+ *
+ * `medium` was the old default and asked a reasoning model for a full
+ * deliberation pass to answer "what model are you". `minimal` is the canonical
+ * floor; the wire encoder clamps it to whatever the model actually serves
+ * (`gpt-6*` has no `minimal`, so it lands on `low`), which is still an order of
+ * magnitude cheaper than `medium`. An explicit `reasoningEffort` on the probe
+ * request still wins.
+ */
+export const PROBE_DEFAULT_REASONING_EFFORT = "minimal" as const;
+
 /** Tenant probe preferences that shape the request and telemetry. */
 export interface ProbePreferences {
   readonly probeReasoning: ProbeReasoning | undefined;
@@ -436,14 +475,14 @@ export async function loadProbePreferences(args: {
     payloadCaptureEnabled = (preferences?.telemetryPayloads ?? "bounded") === "bounded";
     if (wireFamily === "responses") {
       probeReasoning = {
-        effort: request.reasoningEffort ?? "medium",
+        effort: request.reasoningEffort ?? PROBE_DEFAULT_REASONING_EFFORT,
         summary_mode: mode,
       };
     }
   } catch {
     if (wireFamily === "responses") {
       probeReasoning = {
-        effort: request.reasoningEffort ?? "medium",
+        effort: request.reasoningEffort ?? PROBE_DEFAULT_REASONING_EFFORT,
         summary_mode: "detailed",
       };
     }
@@ -494,8 +533,8 @@ export function buildProbeCanonicalRequest(args: {
       },
     ],
     generation_controls: {
-      max_tokens: request.maxOutputTokens ?? 1024,
-      max_output_tokens: request.maxOutputTokens ?? 1024,
+      max_tokens: request.maxOutputTokens ?? PROBE_MAX_OUTPUT_TOKENS,
+      max_output_tokens: request.maxOutputTokens ?? PROBE_MAX_OUTPUT_TOKENS,
       temperature: 0.2,
     },
     ...(probeReasoning ? { reasoning: probeReasoning as never } : {}),
@@ -590,15 +629,31 @@ export function computeProbeVerdict(args: {
   const producedReasoning = events.some(
     (event) => event.type === "content_delta" && event.content.kind === "reasoning",
   );
-  const cappedButReasoning =
+  // Any visible output proves the model answered, so a run the probe's own
+  // small output budget cut short is a pass, not a failure. Without this the
+  // reduced probe budget would turn a healthy chat model that answers in more
+  // than a few tokens into a false "refused".
+  const producedVisible = events.some(
+    (event) =>
+      event.type === "content_delta" &&
+      (event.content.kind === "text" || event.content.kind === "refusal") &&
+      event.content.text.trim().length > 0,
+  );
+  const cappedButProduced =
     terminal?.type === "terminal" &&
     terminal.state === "complete" &&
     terminal.stop_reason === "length" &&
-    producedReasoning;
+    (producedReasoning || producedVisible);
+  // A complete terminal with nothing in it is not evidence the model works: an
+  // upstream can answer 200 with an empty body. `hasMeaningfulOutput` is the
+  // same predicate the dispatch loop uses to reject that shape, so the verdict
+  // agrees with it instead of reading an empty run as a pass.
+  const producedOutput = producedVisible || producedReasoning || hasMeaningfulOutput(events);
   const ok =
     dispatchError === undefined &&
     terminal?.type === "terminal" &&
-    (terminal.state === "complete" || cappedButReasoning);
+    producedOutput &&
+    (terminal.state === "complete" || cappedButProduced);
   let errorMessage: string | undefined;
   if (dispatchError !== undefined) {
     const base =

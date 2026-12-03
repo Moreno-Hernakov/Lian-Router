@@ -10,7 +10,10 @@ describe("default provider composition", () => {
     const registeredIds = registrations.map((registration) => registration.provider_id);
 
     expect(new Set(registeredIds).size).toBe(registeredIds.length);
-    expect([...registeredIds].sort()).toEqual([...BUNDLED_PROVIDER_IDS].sort());
+    // `xingchi` is registered by hand alongside the bundled modules (it is not
+    // in the bundled metadata table), so the registry carries exactly the
+    // bundled ids plus that one extra.
+    expect([...registeredIds].sort()).toEqual([...BUNDLED_PROVIDER_IDS, "xingchi" as (typeof BUNDLED_PROVIDER_IDS)[number]].sort());
   });
 
   test("every bundled provider has exactly one capability descriptor", () => {

@@ -304,31 +304,66 @@ describe("mapUpstreamHttpError credential evidence", () => {
       (error: unknown) => error,
     );
 
-  test("a model-scoped 403 does not claim the credential was rejected", async () => {
-    // Regression: xingchi answers this for a Claude id on an OpenAI-group key.
-    // Reading it as credential evidence flipped a healthy account to
-    // `auth_invalidated`, which took gpt-6.1-sol out of rotation entirely and
-    // surfaced to the client as a 404 `model_not_found`.
-    const error = await captured(403, {
-      error: { code: "client_not_allowed", message: "本站 Claude 模型仅支持 Claude Code 客户端使用" },
-    });
+  test("Xingchi client-policy prose is terminal without credential evidence", async () => {
+    const message = "仅支持编程客户端使用; scripts, SDK direct, and third-party chat clients are unsupported";
+    const error = await captured(403, { error: { message } });
     expect(error).toBeInstanceOf(GatewayError);
-    expect((error as GatewayError).details.credentialEvidence).not.toBe(true);
-    expect(classifyUpstreamFailure(error).credentialEvidence).not.toBe(true);
-    expect(classifyUpstreamFailure(error).mutatesAccount).toBe(false);
+    expect(error).toMatchObject({ code: "authentication_failed", status: 403, message: `Unsupported client: ${message}` });
+    expect((error as GatewayError).details.clientPolicyDenial).toBe(true);
+    const policy = classifyUpstreamFailure(error);
+    expect(policy).toMatchObject({ retryable: false, mutatesAccount: false, scope: "provider" });
+    expect(policy.credentialEvidence).not.toBe(true);
   });
 
-  test("a plain 403 still proves the credential is bad", async () => {
+  test("Xingchi client-policy prose does not classify another provider's 403", async () => {
+    const error = await mapUpstreamHttpError(
+      respond(403, { error: { message: "仅支持编程客户端使用" } }),
+      "other-provider",
+    ).then(
+      () => undefined,
+      (caught: unknown) => caught,
+    );
+    expect(error).toMatchObject({ code: "authentication_failed", status: 403 });
+    expect((error as GatewayError).details.credentialEvidence).toBe(true);
+    expect(classifyUpstreamFailure(error)).toMatchObject({ retryable: true, mutatesAccount: true });
+  });
+
+  test("a structured client_not_allowed 403 remains credential-safe and terminal", async () => {
+    const error = await captured(403, {
+      error: { code: "client_not_allowed", message: "This model is not available to this client" },
+    });
+    expect(error).toMatchObject({ code: "authentication_failed", status: 403 });
+    expect((error as GatewayError).details.credentialEvidence).not.toBe(true);
+    expect(classifyUpstreamFailure(error)).toMatchObject({ retryable: false, mutatesAccount: false, scope: "provider" });
+  });
+
+  test("ordinary Xingchi invalid-key 403 keeps credential evidence", async () => {
     const error = await captured(403, {
       error: { code: "invalid_api_key", message: "Incorrect API key provided" },
     });
+    expect(error).toMatchObject({ code: "authentication_failed", status: 403 });
     expect((error as GatewayError).details.credentialEvidence).toBe(true);
-    expect(classifyUpstreamFailure(error).credentialEvidence).toBe(true);
-    expect(classifyUpstreamFailure(error).mutatesAccount).toBe(true);
+    expect(classifyUpstreamFailure(error)).toMatchObject({ retryable: true, mutatesAccount: true });
   });
 
-  test("a 401 stays credential evidence regardless of code", async () => {
+  test("a structured client_not_allowed 401 remains credential evidence", async () => {
     const error = await captured(401, { error: { code: "client_not_allowed", message: "nope" } });
+    expect(error).toMatchObject({ code: "authentication_failed", status: 401 });
     expect((error as GatewayError).details.credentialEvidence).toBe(true);
   });
+
+
+  test("ordinary vendor 403 prose remains credential evidence", async () => {
+    const error = await mapUpstreamHttpError(
+      respond(403, { error: { message: "Only supported coding clients may connect" } }),
+      "other-provider",
+    ).then(
+      () => undefined,
+      (caught: unknown) => caught,
+    );
+    expect(error).toMatchObject({ code: "authentication_failed", status: 403 });
+    expect((error as GatewayError).details.credentialEvidence).toBe(true);
+  });
+
 });
+

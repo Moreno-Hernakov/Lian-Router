@@ -16,6 +16,8 @@ interface FetchModelsOptions {
    * unambiguous-bare lookup, which fails closed when the catalog disagrees.
    */
   readonly providerId?: string;
+  /** Upstream-only rows keep absent limits null and never inherit catalog capabilities. */
+  readonly metadataFallback?: (modelId: string) => "catalog" | "none";
   readonly headers?: Readonly<Record<string, string>>;
   readonly signal?: AbortSignal;
   readonly fetcher?: typeof fetch;
@@ -49,20 +51,23 @@ export async function fetchOpenAICompatibleModels(
     for (const entry of entries) {
       const id = sanitizeUpstreamLabel(entry.id);
       if (id === undefined) continue;
-      const fallback = modelsDevCatalog.resolve(options.providerId ?? "", id);
+      const upstreamOnly = options.metadataFallback?.(id) === "none";
+      const fallback = upstreamOnly ? undefined : modelsDevCatalog.resolve(options.providerId ?? "", id);
       const parsedContext =
         positiveNumber(entry.context_length) ??
         positiveNumber((entry as Record<string, unknown>).input_token_limit) ??
         positiveNumber(entry.contextWindow) ??
         positiveNumber(entry.max_input_tokens);
-      const contextWindow = parsedContext ?? fallback?.contextLimit ?? 200_000;
+      const contextWindow = parsedContext ?? fallback?.contextLimit ?? (upstreamOnly ? null : 200_000);
 
       const parsedOutput =
         positiveNumber(entry.max_output_tokens) ??
         positiveNumber((entry as Record<string, unknown>).max_completion_tokens) ??
         positiveNumber(entry.maxTokens);
-      const maxOutputTokens = parsedOutput ?? fallback?.outputLimit ?? 64_192;
-      const outputTokens = Math.min(maxOutputTokens, contextWindow);
+      const maxOutputTokens = parsedOutput ?? fallback?.outputLimit ?? (upstreamOnly ? null : 64_192);
+      const outputTokens = maxOutputTokens === null || contextWindow === null
+        ? maxOutputTokens
+        : Math.min(maxOutputTokens, contextWindow);
 
       const cost = modelsDevCatalog.costFor(options.providerId ?? "", id);
 

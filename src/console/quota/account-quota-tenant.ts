@@ -54,7 +54,6 @@ import {
   readCheckinState as readXingchiCheckinState,
   readProfile as readXingchiProfile,
   refreshAccount as refreshXingchiAccount,
-  refreshAllAccounts as refreshXingchiAccounts,
 } from "../../providers/integrations/xingchi/xingchi-session";
 import { readXingchiAccountStats } from "../../providers/integrations/xingchi/xingchi-stats";
 import {
@@ -62,7 +61,7 @@ import {
   recordXingchiLiveRead,
   writeXingchiBalanceSnapshot,
 } from "../../providers/integrations/xingchi/xingchi-balance-snapshot";
-import { mergeXingchiAccounts } from "../../providers/integrations/xingchi/xingchi-account-list";
+import { mergeXingchiAccounts, sumUniqueXingchiBalance } from "../../providers/integrations/xingchi/xingchi-account-list";
 import { runXingchiCheckinPass } from "./xingchi-checkin-pass";
 import {
   createXingchiLiveHydrator,
@@ -85,6 +84,7 @@ import {
   consumeAccountResetCredit,
   listAccountResetCredits,
 } from "../../providers/operations/account-reset-service";
+import { DrizzleXingchiVendorSessionStore } from "../../providers/integrations/xingchi/xingchi-vendor-session-store";
 import {
   enqueueBackgroundQuotaRefresh,
   pendingQuotaRefreshes,
@@ -96,7 +96,102 @@ import {
   type AccountStatus,
 } from "./account-quota-shared";
 import { notificationCacheKey, recordCheckinEvidence, recordClaimedPlan } from "../notifications/store";
+import type { XingchiAccessTokenLookup } from "../../providers/integrations/xingchi/xingchi-vendor-session-store";
 
+const XINGCHI_REDEEM_URL = "https://xingchiapi.com/api/v1/redeem";
+const XINGCHI_REDEEM_TYPES = ["balance", "admin_balance", "concurrency", "admin_concurrency", "subscription"] as const;
+const XINGCHI_REDEEM_TIMEOUT_MS = 15_000;
+
+function safeXingchiRedeemResult(value: unknown, code: string, accessToken: string): Record<string, unknown> | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+  const result = value as Record<string, unknown>;
+  if (!(XINGCHI_REDEEM_TYPES as readonly unknown[]).includes(result.type)
+    || typeof result.value !== "number" || !Number.isFinite(result.value)
+    || typeof result.message !== "string") return null;
+
+  const safeMessage = "Redemption completed.";
+  const safe: Record<string, unknown> = { type: result.type, value: result.value, message: safeMessage };
+  for (const field of ["new_balance", "new_concurrency", "validity_days"] as const) {
+    const fieldValue = result[field];
+    if (typeof fieldValue === "number" && Number.isFinite(fieldValue)) safe[field] = fieldValue;
+  }
+  if (typeof result.group_name === "string" && result.group_name.length <= 200
+    && !result.group_name.includes(code) && !result.group_name.includes(accessToken)) {
+    safe.group_name = result.group_name;
+  }
+  return safe;
+}
+
+function registerXingchiRedeemRoute(app: Elysia, deps: AccountQuotaRoutesDeps): void {
+  app.post("/quota/xingchi-redeem", {
+    body: t.Object({ vendorSessionId: t.String(), code: t.String() }),
+  }, async ({ request, body, set }) => {
+    const access = requireTenantScope(deps.accessResolver(request), "dashboard:write");
+    const vendorSessionId = body.vendorSessionId.trim();
+    const code = body.code.trim();
+    if (vendorSessionId.length === 0 || vendorSessionId.length > 128 || /[\u0000-\u001f\u007f]/.test(vendorSessionId)
+      || code.length === 0 || code.length > 512 || /[\u0000-\u001f\u007f]/.test(code)) {
+      set.status = 400;
+      return { error: "Invalid redemption request", code: "invalid_request" };
+    }
+    if (!deps.xingchiVendorSessions) {
+      set.status = 503;
+      return { error: "Redemption is unavailable", code: "redeem_unavailable" };
+    }
+
+    let token: XingchiAccessTokenLookup;
+    try {
+      token = await deps.xingchiVendorSessions.lookupAccessToken(access.tenantId, vendorSessionId);
+    } catch {
+      set.status = 503;
+      return { error: "Redemption is unavailable", code: "redeem_unavailable" };
+    }
+    if (token.status === "missing") {
+      set.status = 404;
+      return { error: "Vendor session not found", code: "not_found" };
+    }
+    if (token.status === "expired" || token.access.length === 0) {
+      set.status = 409;
+      return { error: "Vendor session needs sign-in", code: "session_unavailable" };
+    }
+
+    let response: Response;
+    let payload: unknown;
+    try {
+      response = await (deps.xingchiRedeemFetcher ?? fetch)(XINGCHI_REDEEM_URL, {
+        method: "POST",
+        headers: { authorization: `Bearer ${token.access}`, "content-type": "application/json" },
+        body: JSON.stringify({ code }),
+        redirect: "error",
+        signal: AbortSignal.timeout(XINGCHI_REDEEM_TIMEOUT_MS),
+      });
+      if (!response.ok) {
+        set.status = response.status === 429 ? 429 : 502;
+        return { error: response.status === 429 ? "Redemption rate limited" : "Redemption failed", code: "redeem_failed" };
+      }
+      const rawPayload = await response.json();
+      if (typeof rawPayload === "object" && rawPayload !== null && !Array.isArray(rawPayload) && "code" in rawPayload) {
+        const envelope = rawPayload as Record<string, unknown>;
+        if (envelope.code !== 0) {
+          set.status = 502;
+          return { error: "Redemption failed", code: "redeem_failed" };
+        }
+        payload = envelope.data;
+      } else {
+        payload = rawPayload;
+      }
+    } catch {
+      set.status = 502;
+      return { error: "Redemption failed", code: "redeem_failed" };
+    }
+    const result = safeXingchiRedeemResult(payload, code, token.access);
+    if (result === null) {
+      set.status = 502;
+      return { error: "Unexpected redemption response", code: "invalid_redeem_response" };
+    }
+    return result;
+  });
+}
 /** Daily check-in only exists on the buddy billing facade; everything else 400s with intent. */
 /**
  * Providers whose daily check-in this route can drive.
@@ -241,6 +336,7 @@ export function registerAccountQuotaTenantRoutes(
   deps: AccountQuotaRoutesDeps,
   refreshDeps: QuotaRefreshDeps,
 ): void {
+  registerXingchiRedeemRoute(app, deps);
   const { db, accessResolver, redis, snapshotInvalidator, auditRecorder, providerRegistry } = deps;
   app
     .get("/quota/overview", async ({ request }) => {
@@ -367,6 +463,7 @@ export function registerAccountQuotaTenantRoutes(
         db
           .select({
             id: providerAccounts.id,
+            vendorSessionId: providerAccounts.vendorSessionId,
             email: providerAccounts.accountEmail,
             label: providerAccounts.label,
             status: providerAccounts.status,
@@ -383,29 +480,49 @@ export function registerAccountQuotaTenantRoutes(
       ]);
       // The token and its expiry travel together: a live read needs to know
       // whether the access token can still answer before it spends a request,
-      // and whether a refresh token exists to rescue it if it cannot.
-      const tokensByEmail = new Map<string, XingchiSessionToken>();
-      for (const session of sessions) {
-        const token =
-          typeof session.access_token === "string" ? session.access_token.trim() : "";
-        if (token.length === 0) continue;
-        tokensByEmail.set(session.email.toLowerCase(), {
-          access: token,
-          refresh: typeof session.refresh_token === "string" ? session.refresh_token : "",
-          expiresAt:
-            typeof session.access_expires_at === "string" ? session.access_expires_at : null,
-        });
+      const tenantSessionStore = new DrizzleXingchiVendorSessionStore(db);
+      const linkedSessions = await tenantSessionStore.tokens(access.tenantId);
+      const linkedSessionById = new Map(linkedSessions.map((session) => [session.id, session]));
+      if (linkedSessions.length > 0) {
+        const tenantTokens = new Map<string, XingchiSessionToken>();
+        for (const identity of linkedSessions) {
+          const usable=await tenantSessionStore.usableToken(access.tenantId,identity.id);
+          if(usable!==null) tenantTokens.set(usable.email.toLowerCase(),{access:usable.access,refresh:usable.refresh,expiresAt:usable.expiresAt});
+        }
+        const tenantHydrator=createXingchiLiveHydrator({profile:(token)=>readXingchiProfile(token),checkin:(token)=>readXingchiCheckinState(token)});
+        const identities=linkedSessions.map(session=>({email:session.email,label:session.email,providerAccountId:stored.find(row=>row.vendorSessionId===session.id)?.id??null,auth:"session" as const,balance:null,frozen:null,totalRecharged:null,status:"active",checkin:null,error:tenantTokens.has(session.email.toLowerCase())?null:"Session needs sign-in",authState:tenantTokens.has(session.email.toLowerCase())?"ok" as const:"needs_login" as const,vendorSessionId:session.id}));
+        const hydrated=await tenantHydrator.hydrate(identities,tenantTokens,{force:new URL(request.url).searchParams.get("live")==="1"});
+        const unrelated=stored.filter(row=>row.vendorSessionId===null).map(row=>({email:row.email,label:row.label,providerAccountId:row.id,auth:row.credentialCiphertext!==null?"api_key_only" as const:"unlinked" as const,balance:null,frozen:null,totalRecharged:null,status:row.status,checkin:null,error:null}));
+        const accounts=[...hydrated.rows,...unrelated];
+        const totalBalance = sumUniqueXingchiBalance(hydrated.rows.map((row) => ({
+          balance: row.balance,
+          vendorSessionId: row.vendorSessionId,
+          providerAccountId: row.providerAccountId,
+        })));
+        return {available:true,accounts,unboundSessions:[],totalBalance,healthy:hydrated.rows.filter(row=>row.error===null).length,total:accounts.length,updatedAt:hydrated.readAt};
       }
+      const tokensByEmail = new Map<string, XingchiSessionToken>();
+      for (const session of linkedSessions) {
+        tokensByEmail.set(session.email.toLowerCase(), { access: session.access, refresh: session.refresh, expiresAt: session.expiresAt });
+      }
+      const legacyOwnedEmails=new Set(stored.filter(row=>row.vendorSessionId===null && row.email!==null).map(row=>row.email!.trim().toLowerCase()));
+      for (const session of sessions) {
+        if (!legacyOwnedEmails.has(session.email.trim().toLowerCase())) continue;
+        const token = typeof session.access_token === "string" ? session.access_token.trim() : "";
+        if (token.length === 0 || tokensByEmail.has(session.email.toLowerCase())) continue;
+        tokensByEmail.set(session.email.toLowerCase(), { access: token, refresh: typeof session.refresh_token === "string" ? session.refresh_token : "", expiresAt: typeof session.access_expires_at === "string" ? session.access_expires_at : null });
+      }
+      const ownedSnapshot={...(snapshot??{updatedAt:null,totalBalance:0,healthy:0,total:0,accounts:[]}),accounts:(snapshot?.accounts??[]).filter(row=>legacyOwnedEmails.has(row.email.trim().toLowerCase()))};
       const merged = mergeXingchiAccounts(
-        snapshot?.accounts ?? [],
+        ownedSnapshot.accounts,
         stored.map((row) => ({
           id: row.id,
-          email: row.email,
-          label: row.label,
+          email: row.vendorSessionId === null ? row.email : linkedSessionById.get(row.vendorSessionId)?.email ?? row.email,
+          label: row.email ?? "",
           status: row.status,
           hasCredential: row.credentialCiphertext !== null,
         })),
-        sessions.map((session) => session.email),
+        sessions.filter(session=>legacyOwnedEmails.has(session.email.trim().toLowerCase())).map((session) => session.email),
       );
       // A freshly linked session has no snapshot row yet, and an account linked
       // by pasting an access token never gets one: the host timer rotates
@@ -445,7 +562,17 @@ export function registerAccountQuotaTenantRoutes(
         ...accounts.filter((account) => account.auth === "session"),
         ...unboundSessions,
       ];
-      const totalBalance = live.reduce((sum, account) => sum + (account.balance ?? 0), 0);
+      const totalBalance = sumUniqueXingchiBalance(live.map((account) => {
+        const email = account.email?.trim().toLowerCase() ?? "";
+        const providerAccountId = "providerAccountId" in account ? account.providerAccountId : null;
+        const storedAccount = stored.find((row) => row.id === providerAccountId);
+        return {
+          balance: account.balance,
+          ...(storedAccount?.vendorSessionId == null ? {} : { vendorSessionId: storedAccount.vendorSessionId }),
+          legacyAccountEmail: legacyOwnedEmails.has(email) ? email : null,
+          providerAccountId,
+        };
+      }));
       const healthy = live.filter((account) => account.error === null).length;
       // A live read also refreshes the shared cache, so every consumer sees the
       // vendor's numbers instead of the console being fresher for one poll and
@@ -620,14 +747,25 @@ export function registerAccountQuotaTenantRoutes(
       "/quota/xingchi-account-stats",
       { query: t.Object({ email: t.String() }) },
       async ({ request, query, set }) => {
-        requireTenantScope(accessResolver(request), "dashboard:read");
+        const access = requireTenantScope(accessResolver(request), "dashboard:read");
         const email = query.email.trim();
+        const tenantStore = new DrizzleXingchiVendorSessionStore(db);
+        const tenantIdentity = (await tenantStore.list(access.tenantId)).find(session=>session.email.toLowerCase()===email.toLowerCase());
+        if (tenantIdentity) {
+          const token = await tenantStore.usableToken(access.tenantId,tenantIdentity.id);
+          if (!token) { set.status=400; return {error:"This account needs sign-in again",code:"needs_login"}; }
+          const result=await readXingchiAccountStats(token.email,token.access);
+          if (!result.ok) { set.status=result.code==="needs_login"?400:502; return {error:result.error,code:result.code}; }
+          return result.stats;
+        }
         if (email.length === 0) {
           set.status = 400;
           return { error: "email is required", code: "invalid_request" };
         }
         // One account, one rotation: the stats dialog reads a single address,
         // so the other stored refresh tokens are left untouched.
+        const [owned] = await db.select({id:providerAccounts.id}).from(providerAccounts).where(and(eq(providerAccounts.tenantId,access.tenantId),eq(providerAccounts.providerId,"xingchi"),isNull(providerAccounts.vendorSessionId),eq(providerAccounts.accountEmail,email))).limit(1);
+        if (!owned) { set.status=404; return {error:"Xingchi account not found",code:"not_found"}; }
         const outcome = await refreshXingchiAccount(email);
         if (outcome === null) {
           set.status = 404;
@@ -653,10 +791,13 @@ export function registerAccountQuotaTenantRoutes(
     )
     .get("/quota/xingchi-checkin", async ({ request }) => {
       requireTenantScope(accessResolver(request), "dashboard:read");
-      const snapshot = await readXingchiBalanceSnapshot();
+      const access = requireTenantScope(accessResolver(request), "dashboard:read");
+      const [snapshot, rows] = await Promise.all([readXingchiBalanceSnapshot(),db.select({email:providerAccounts.accountEmail}).from(providerAccounts).where(and(eq(providerAccounts.tenantId,access.tenantId),eq(providerAccounts.providerId,"xingchi"),isNull(providerAccounts.vendorSessionId)))]);
+      const ownedEmails=new Set(rows.flatMap(row=>row.email?[row.email.trim().toLowerCase()]:[]));
+      const visible=(snapshot?.accounts??[]).filter(account=>ownedEmails.has(account.email.trim().toLowerCase()));
       return {
-        available: snapshot !== null,
-        accounts: (snapshot?.accounts ?? []).map((account) => ({
+        available: visible.length > 0,
+        accounts: visible.map((account) => ({
           email: account.email,
           checkin: account.checkin,
           error: account.error,
@@ -669,9 +810,15 @@ export function registerAccountQuotaTenantRoutes(
         body: t.Optional(t.Object({ email: t.Optional(t.String()) })),
       },
       async ({ request, body, set }) => {
-        requireTenantScope(accessResolver(request), "dashboard:write");
+        const access = requireTenantScope(accessResolver(request), "dashboard:write");
         const requestedEmail = body?.email ?? null;
-        const outcomes = await refreshXingchiAccounts();
+        const tenantStore = new DrizzleXingchiVendorSessionStore(db);
+        const identities = await tenantStore.list(access.tenantId);
+        const tenantOutcomes = await Promise.all(identities.filter(session=>requestedEmail===null||session.email===requestedEmail).map(async(session)=>{const token=await tenantStore.usableToken(access.tenantId,session.id);return {email:session.email,access:token?.access??null,error:token?null:"Session needs sign-in"};}));
+        const legacyRows=await db.select({email:providerAccounts.accountEmail}).from(providerAccounts).where(and(eq(providerAccounts.tenantId,access.tenantId),eq(providerAccounts.providerId,"xingchi"),isNull(providerAccounts.vendorSessionId)));
+        const legacyOwned=new Set(legacyRows.flatMap(row=>row.email?[row.email.trim().toLowerCase()]:[]));
+        const legacyOutcomes=await Promise.all([...legacyOwned].filter(email=>requestedEmail===null||email===requestedEmail.toLowerCase()).map(async email=>await refreshXingchiAccount(email)??{email,access:null,error:"Session needs sign-in"}));
+        const outcomes = [...tenantOutcomes, ...legacyOutcomes];
         const matching =
           requestedEmail === null
             ? outcomes

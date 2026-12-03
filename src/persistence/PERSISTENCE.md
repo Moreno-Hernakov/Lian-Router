@@ -175,15 +175,16 @@ ciphertext.
 
 - `DATABASE_URL` and `REDIS_URL` are the only connection sources; never infer
   a host.
-- Schema changes go through `schema.ts` plus the single
-  `drizzle/migrations/0000_baseline.sql` consumed by the ledger runner;
-  historical baseline entries stay historical. Live databases need the
-  hand-run idempotent DDL because the baseline ledger row is
-  already applied. Those hand-run statements are kept in
-  `drizzle/migrations/manual/` (including `0011_`): `migrationFiles()` only
-  matches numbered `NNNN_*.sql` entries at the top level of the migrations
-  folder, so the ledger runner never sees that subfolder and each file must be
-  applied by hand (its own header says so).
+- Schema changes update `schema.ts` and the self-contained
+  `drizzle/migrations/0000_baseline.sql`, plus the next additive idempotent top-level
+  numbered upgrade for databases whose baseline is already recorded. The ledger
+  runner automatically applies numbered top-level files; `manual/` is historical
+  and is not replayed. `/migrations/` is ignored generated staging, not another
+  schema authority.
+- `0034_provider_account_primary.sql` adds `provider_accounts.is_primary` with a
+  non-null false default. Existing credentials, health state, and account eligibility
+  stay untouched. It is safe whether the prior Xingchi bundled-provider upgrade has
+  already run or not, and is idempotent on a fresh baseline containing the column.
 - Manual migration `0011` backfills lifetime usage totals from telemetry rows
   still retained at rollout. Older events already pruned cannot be reconstructed.
 - Manual migration `0023` adds `api_keys.network_pool_id` and its `set null`

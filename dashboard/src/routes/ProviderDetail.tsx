@@ -63,6 +63,10 @@ import { AutoClawTokenDialog } from "./provider-detail/AutoClawTokenDialog";
 import { AddModelModal, ModelGrid } from "./provider-detail/Models";
 import { ModelGroupsDialog } from "./provider-detail/ModelGroupsDialog";
 import { ClaimPlansCard, supportsPlanClaims } from "./provider-detail/ClaimPlansCard";
+import { XingchiBrowserActions } from "./provider-detail/xingchi-browser-actions";
+import { useXingchiKeyCreationCapability } from "../lib/hooks/xingchi-key-creation";
+import { XingchiKeyCreationDialog } from "./provider-detail/XingchiKeyCreationDialog";
+import { XingchiRegistrationDialog } from "./provider-detail/XingchiRegistrationDialog";
 
 export default function ProviderDetail(): ReactNode {
   const { providerId } = useParams<{ providerId: string }>();
@@ -85,8 +89,11 @@ export default function ProviderDetail(): ReactNode {
   const startAuthorize = useStartOAuthAuthorize();
   const startAutoClawAuthorize = useStartAutoClawAuthorize();
   const startLoopback = useStartOAuthLoopback();
+  const keyCreationCapability = useXingchiKeyCreationCapability(supportsXingchiBalance(id));
   const queryClient = useQueryClient();
   const [addAccountOpen, setAddAccountOpen] = useState(false);
+  const [keyCreationOpen, setKeyCreationOpen] = useState(false);
+  const [registrationOpen, setRegistrationOpen] = useState(false);
   const [editProviderOpen, setEditProviderOpen] = useState(false);
   const [addModelOpen, setAddModelOpen] = useState(false);
   const [deviceDialogOpen, setDeviceDialogOpen] = useState(false);
@@ -516,6 +523,13 @@ export default function ProviderDetail(): ReactNode {
                     {startLoopback.isPending ? "Starting..." : "Login via loopback helper"}
                   </Button>
                 )}
+                <XingchiBrowserActions
+                  providerId={id}
+                  capability={keyCreationCapability.data}
+                  disabled={keyCreationOpen || registrationOpen}
+                  onLogin={() => setKeyCreationOpen(true)}
+                  onRegister={() => setRegistrationOpen(true)}
+                />
                 <Button
                   variant="primary"
                   size="sm"
@@ -567,7 +581,9 @@ export default function ProviderDetail(): ReactNode {
       ) : null}
 
       {/* Xingchi — account balances and the daily check-in snapshot */}
-      {supportsXingchiBalance(id) ? <XingchiBalanceCard providerId={id} /> : null}
+      {supportsXingchiBalance(id) ? (
+        <XingchiBalanceCard providerId={id} providerAccounts={accounts} />
+      ) : null}
 
       {/* Claim plan — per-account campaigns, above the model catalog */}
       {supportsPlanClaims(id) && provider.requiresAccount !== false ? (
@@ -827,6 +843,25 @@ export default function ProviderDetail(): ReactNode {
           onClose={closeOAuthLoopbackSession}
         />
       )}
+      {keyCreationOpen ? (
+        <XingchiKeyCreationDialog
+          onClose={() => setKeyCreationOpen(false)}
+          onCreated={() => {
+            void queryClient.invalidateQueries({ queryKey: queryKeys.providers.accounts(id) });
+            void queryClient.invalidateQueries({ queryKey: queryKeys.quota.all });
+            void queryClient.invalidateQueries({ queryKey: queryKeys.quota.xingchiVendorSessions() });
+          }}
+        />
+      ) : null}
+      {registrationOpen ? (
+        <XingchiRegistrationDialog
+          onClose={() => setRegistrationOpen(false)}
+          onCreateKey={() => {
+            setRegistrationOpen(false);
+            setKeyCreationOpen(true);
+          }}
+        />
+      ) : null}
     </Stack>
   );
 }

@@ -15,6 +15,8 @@ export interface RouteCandidate {
   readonly capability_profile: CapabilityProfile;
   readonly max_inflight?: number;
   readonly provider_account_id?: string;
+  /** Xingchi preferred-account tier; false/absent retains normal fallback routing. */
+  readonly is_primary?: boolean;
   /** Operator-facing label of `provider_account_id` (never the secret), for
    * the Console Log detail line — logs must show a name, not a bare id. */
   readonly provider_account_label?: string;
@@ -151,6 +153,8 @@ export interface PoolRoutingSetting {
 export interface RoutePlan {
   readonly revision: RoutingRevision;
   readonly candidates: readonly RouteCandidate[];
+  /** Request-local, nonserialized rotation commit, preserved by singleton attempt plans. */
+  readonly on_reserve?: (candidate: RouteCandidate) => void;
   readonly requested_model: string;
   readonly resolved_model: string;
   readonly provider_id: string;

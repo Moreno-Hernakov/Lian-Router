@@ -819,3 +819,83 @@ async function runLogin(
     cdp?.close();
   }
 }
+
+import { XINGCHI_REGISTRATION_REFERRAL_CODE } from "./xingchi-onboarding-config";
+
+export interface XingchiManualBrowserSession { readonly accessToken: string; readonly refreshToken: string | null; }
+export type XingchiManualBrowserStatus = "starting" | "waiting_for_login" | "session_captured" | "failed" | "cancelled" | "verification_required";
+export type XingchiManualBrowserResult = { readonly ok: true; readonly session: XingchiManualBrowserSession } | { readonly ok: false; readonly code: "browser_unavailable" | "timeout" | "browser_closed" | "browser_error" | "cancelled"; readonly error: string };
+export interface XingchiManualBrowserLoginOptions { readonly registration?: { readonly email: string; readonly password: string; readonly confirmPassword: string }; readonly browserPath?: string | null; readonly timeoutMs?: number; readonly onStatus?: (status: XingchiManualBrowserStatus) => void; }
+export interface XingchiManualBrowserFlow { readonly result: Promise<XingchiManualBrowserResult>; readonly status: XingchiManualBrowserStatus; cancel(): Promise<void>; }
+
+export function parseManualBrowserSession(raw: unknown): XingchiManualBrowserSession | null {
+  let value: unknown;
+  try { value = typeof raw === "string" ? JSON.parse(raw) : raw; } catch { return null; }
+  if (typeof value !== "object" || value === null) return null;
+  const snapshot = value as Record<string, unknown>;
+  if (snapshot.o !== "https://xingchiapi.com" || typeof snapshot.a !== "string" || snapshot.a.trim().length === 0) return null;
+  return { accessToken: snapshot.a.trim(), refreshToken: typeof snapshot.r === "string" && snapshot.r.trim().length > 0 ? snapshot.r.trim() : null };
+}
+const READ_MANUAL_SESSION_JS = `(() => { try { if(location.origin !== "https://xingchiapi.com") return null; return JSON.stringify({o:location.origin,a:localStorage.getItem("auth_token"),r:localStorage.getItem("refresh_token")}); } catch { return null; } })()`;
+
+export function startManualBrowserLogin(options: XingchiManualBrowserLoginOptions = {}): XingchiManualBrowserFlow {
+  const executable = options.browserPath === undefined ? findLocalBrowser() : options.browserPath;
+  let currentStatus: XingchiManualBrowserStatus = "starting";
+  let cancelled = false;
+  let child: ChildProcess | null = null;
+  let cdp: Cdp | null = null;
+  let profile = "";
+  let registration = options.registration;
+  options = { ...(options.browserPath === undefined ? {} : {browserPath:options.browserPath}), ...(options.timeoutMs === undefined ? {} : {timeoutMs:options.timeoutMs}), ...(options.onStatus === undefined ? {} : {onStatus:options.onStatus}) };
+  let cleanupPromise: Promise<void> | null = null;
+  const report = (status: XingchiManualBrowserStatus): void => { currentStatus = status; options.onStatus?.(status); };
+  const cleanup = (): Promise<void> => {
+    if (cleanupPromise === null) { const connection=cdp; cleanupPromise = (profile ? closeBrowser(connection, child, profile, null) : Promise.resolve()).finally(()=>connection?.close()); cdp = null; child = null; }
+    return cleanupPromise;
+  };
+  const result = (async (): Promise<XingchiManualBrowserResult> => {
+    if (executable === null) { registration = undefined; report("failed"); return { ok: false, code: "browser_unavailable", error: "No local Chrome or Edge browser is available" }; }
+    try {
+      profile = await mkdtemp(join(tmpdir(), "xingchi-key-login-"));
+      if (cancelled) throw new Error("cancelled");
+      const port = await freePort();
+      const url = registration === undefined ? LOGIN_URL : `https://xingchiapi.com/register?aff=${encodeURIComponent(XINGCHI_REGISTRATION_REFERRAL_CODE)}`;
+      child = spawn(executable, ["--remote-debugging-address=127.0.0.1", `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check", "--new-window", `--app=${url}`], { stdio: "ignore", windowsHide: true, detached: process.platform !== "win32" });
+      const target = await waitForTarget(port, Date.now() + LAUNCH_TIMEOUT_MS);
+      if (cancelled) throw new Error("cancelled");
+      if (target === null) { report("failed"); return { ok: false, code: "browser_error", error: "The browser could not open the Xingchi page" }; }
+      cdp = await Cdp.connect(target);
+      await cdp.call("Runtime.enable"); await cdp.call("Page.enable"); await cdp.call("Page.navigate", { url });
+      report("waiting_for_login");
+      const deadline = Date.now() + Math.max(1_000, Math.min(options.timeoutMs ?? 15 * 60_000, 15 * 60_000));
+      let closedSamples = 0;
+      while (!cancelled && Date.now() < deadline) {
+        try {
+          if (registration !== undefined) {
+            const atRegistration = await cdp.evaluate("location.origin === 'https://xingchiapi.com' && location.pathname === '/register'");
+            if (atRegistration === true) {
+              const fields = registration;
+              const filled = await cdp.evaluate(`(() => { if(location.origin !== 'https://xingchiapi.com' || location.pathname !== '/register') return false; const f=${JSON.stringify(fields)}; const setter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')?.set; if(!setter) return false; for(const [id,value] of [['email',f.email],['password',f.password],['confirmPassword',f.confirmPassword]]) { const input=document.getElementById(id); if(!(input instanceof HTMLInputElement)||input.disabled) return false; setter.call(input,value); input.dispatchEvent(new Event('input',{bubbles:true})); input.dispatchEvent(new Event('change',{bubbles:true})); } return true; })()`);
+              if (filled === true) registration = undefined;
+            }
+          }
+          const verificationRequired = await cdp.evaluate("location.origin === 'https://xingchiapi.com' && location.pathname === '/email-verify'");
+          if (verificationRequired === true) report("verification_required");
+          const session = parseManualBrowserSession(await cdp.evaluate(READ_MANUAL_SESSION_JS));
+          if (session !== null) { registration = undefined; report("session_captured"); return { ok: true, session }; }
+          closedSamples = 0;
+        } catch {
+          closedSamples++;
+          if (closedSamples >= 3) { report("failed"); return { ok: false, code: "browser_closed", error: "The login browser was closed" }; }
+        }
+        await delay(POLL_INTERVAL_MS);
+      }
+      registration = undefined; report(cancelled ? "cancelled" : "failed");
+      return cancelled ? { ok: false, code: "cancelled", error: "Login was cancelled" } : { ok: false, code: "timeout", error: "Timed out waiting for manual sign-in" };
+    } catch {
+      registration = undefined; report(cancelled ? "cancelled" : "failed");
+      return cancelled ? { ok: false, code: "cancelled", error: "Login was cancelled" } : { ok: false, code: "browser_error", error: "The login browser could not be controlled" };
+    } finally { registration = undefined; await cleanup(); }
+  })();
+  return { result, get status() { return currentStatus; }, async cancel() { cancelled = true; registration = undefined; if (child !== null) killTree(child); await result; } };
+}

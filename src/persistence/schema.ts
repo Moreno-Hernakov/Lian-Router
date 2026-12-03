@@ -137,6 +137,21 @@ export type Provider = typeof providers.$inferSelect;
 // `tenant_id` null means the account is shared pool-wide; populated means
 // tenant-owned/BYOK. Provider routing supplies the default concurrency
 // ceiling and network-pool policy; `max_inflight` can override it per account.
+export const xingchiVendorSessions = pgTable("xingchi_vendor_sessions", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  tenantId: tenantRefRequired(),
+  email: text("email").notNull(),
+  accessCiphertext: bytea("access_ciphertext").notNull(),
+  refreshCiphertext: bytea("refresh_ciphertext"),
+  accessExpiresAt: timestamp("access_expires_at", { withTimezone: true }),
+  connectedAt: timestamp("connected_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  uniqueIndex("xingchi_vendor_sessions_tenant_email_uidx").on(table.tenantId, table.email),
+]);
+
+export type XingchiVendorSession = typeof xingchiVendorSessions.$inferSelect;
+
 export const providerAccounts = pgTable("provider_accounts", {
   id: uuid("id").primaryKey().defaultRandom(),
   providerId: text("provider_id")
@@ -146,6 +161,9 @@ export const providerAccounts = pgTable("provider_accounts", {
   label: text("label").notNull(),
   /** Login email the vendor reports for OAuth accounts; null for API keys. */
   accountEmail: text("account_email"),
+  /** Xingchi accounts selected for the preferred routing tier; siblings remain fallback. */
+  isPrimary: boolean("is_primary").notNull().default(false),
+  vendorSessionId: uuid("vendor_session_id").references(() => xingchiVendorSessions.id, { onDelete: "set null" }),
   credentialCiphertext: bytea("credential_ciphertext"),
   /**
    * HMAC fingerprint of the credential, never the plaintext secret. Nullable

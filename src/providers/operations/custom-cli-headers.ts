@@ -39,6 +39,29 @@ export function buildOmpAgentHeaders(): Record<string, string> {
 }
 
 /**
+ * The `buildExtraHeaders` hook for a provider whose upstream gates on a coding
+ * client's identity (xingchi answers `403 Unsupported client` to a bare
+ * `content-type` + `authorization` request).
+ *
+ * Returned as a factory rather than an inlined arrow so the wire family of the
+ * attempt is honoured and the version is resolved before the header is stamped:
+ * the builder reads the warm cache, and awaiting the resolver here keeps the
+ * first dispatch after boot from advertising the pinned fallback. Version
+ * resolution is best-effort — the resolver never throws and falls back to the
+ * pinned release — so a registry outage cannot fail a dispatch.
+ */
+export function ompIdentityHeaders(): (
+  context: unknown,
+  request: unknown,
+  candidate?: { readonly wire_family?: WireFamily },
+) => Promise<Record<string, string>> {
+  return async (_context, _request, candidate) => {
+    await resolveOmpAgentVersion();
+    return resolveIdentityHeaders("omp", candidate?.wire_family ?? "chat");
+  };
+}
+
+/**
  * Hermes Agent identity headers.
  *
  * Nous Research's inference API attributes calls through its own agent face,

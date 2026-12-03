@@ -2,11 +2,15 @@ import { describe, expect, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import type { XingchiBalanceResponse } from "../../lib/hooks/quota";
+import type { XingchiAccountBalance, XingchiBalanceResponse } from "../../lib/hooks/quota";
+import type { ProviderAccountResponse } from "../../lib/contracts";
 import { queryKeys } from "../../lib/query-keys";
-import { XingchiBalanceCard } from "./XingchiBalanceCard";
+import { XingchiBalanceCard, XingchiSharedKeysDisclosure, sharedVendorKeysLabel } from "./XingchiBalanceCard";
 
-function renderWithBalance(balance: XingchiBalanceResponse): string {
+function renderWithBalance(
+  balance: XingchiBalanceResponse,
+  providerAccounts: readonly ProviderAccountResponse[] = [],
+): string {
   const client = new QueryClient();
   // Server render never awaits a query; seed the cache so the first paint the
   // operator sees is the asserted one.
@@ -20,7 +24,7 @@ function renderWithBalance(balance: XingchiBalanceResponse): string {
     createElement(
       QueryClientProvider,
       { client },
-      createElement(XingchiBalanceCard, { providerId: "xingchi" }),
+      createElement(XingchiBalanceCard, { providerId: "xingchi", providerAccounts }),
     ),
   );
 }
@@ -54,6 +58,7 @@ const MIXED: XingchiBalanceResponse = {
       email: "ops@example.com",
       label: "ops",
       providerAccountId: "acct-session",
+      vendorSessionId: "vs-ops",
       auth: "session",
       balance: 42.5,
       frozen: 0,
@@ -164,6 +169,50 @@ describe("xingchi balance card", () => {
     expect(markup).toContain("Link session");
   });
 
+  test("a linked-session row carries the full action set in render order", () => {
+    // The reported regression: the row had degraded to Link/Stats/Check-in.
+    // Deployed artifact order is Dedicated quota · Redeem · Make primary ·
+    // Link session · Stats · Check in.
+    const markup = renderWithBalance(MIXED, [
+      {
+        id: "acct-session",
+        providerId: "xingchi",
+        tenantId: "tenant-1",
+        label: "ops",
+        accountEmail: "ops@example.com",
+        credentialKind: "api_key",
+        status: "active",
+        isPrimary: false,
+        maxInflight: null,
+        vendorSessionId: "vs-ops",
+        networkPoolId: null,
+        bypassProxy: false,
+        usageToday: { inputTokens: 0, outputTokens: 0, requests: 0, costUsd: 0 },
+        usageAllTime: { inputTokens: 0, outputTokens: 0, requests: 0, costUsd: 0 },
+      } as unknown as ProviderAccountResponse,
+    ]);
+    const dedicated = markup.indexOf("Dedicated quota");
+    const redeem = markup.indexOf(">Redeem<");
+    const primary = markup.indexOf("Jadikan utama");
+    const stats = markup.indexOf(">Stats<");
+    const checkin = markup.indexOf(">Check in<");
+    expect(dedicated).toBeGreaterThan(-1);
+    expect(redeem).toBeGreaterThan(dedicated);
+    expect(primary).toBeGreaterThan(redeem);
+    expect(stats).toBeGreaterThan(primary);
+    expect(checkin).toBeGreaterThan(stats);
+    // The recharged line is part of the balance column, not an action.
+    expect(markup).toContain("recharged");
+  });
+
+  test("an API-key row keeps the session-not-linked badge and offers Link session", () => {
+    const markup = renderWithBalance(API_KEY_ONLY);
+    expect(markup).toContain("session not linked");
+    expect(markup).toContain("Link session");
+    // Dedicated quota needs a live session, so the control is present but inert.
+    expect(markup).toContain("Dedicated quota");
+  });
+
   test("zero accounts still shows the account-level empty state", () => {
     const markup = renderWithBalance({
       available: false,
@@ -173,5 +222,125 @@ describe("xingchi balance card", () => {
       total: 0,
     });
     expect(markup).toContain("No xingchi accounts yet");
+  });
+});
+
+describe("shared vendor keys disclosure", () => {
+  const sibling = { ...API_KEY_ONLY.accounts[0]!, vendorSessionId: "session-a", providerAccountId: "acct-child", label: "child key" };
+  const groupOfTwo: readonly XingchiAccountBalance[] = [
+    { ...MIXED.accounts[0]!, vendorSessionId: "session-a" },
+    sibling,
+  ];
+
+  test("two keys render a collapsed disclosure with the plural label and no sibling line", () => {
+    const markup = renderWithBalance({
+      ...MIXED,
+      accounts: groupOfTwo,
+      totalBalance: 42.5,
+      total: 2,
+    });
+    expect(markup).toContain("2 keys share this vendor account");
+    expect(markup).not.toContain("1 keys share this vendor account");
+    expect(markup).not.toContain("child key");
+    const toggle = markup.match(/<button[^>]*aria-expanded="false"[^>]*>/)?.[0] ?? "";
+    expect(toggle).toContain('type="button"');
+    expect(toggle).toContain("aria-controls=");
+  });
+
+  test("a single key group renders no disclosure control at all", () => {
+    const markup = renderWithBalance({ ...MIXED, accounts: [MIXED.accounts[0]!], total: 1 });
+    expect(markup).not.toContain("share this vendor account");
+    expect(markup).not.toContain("shares this vendor account");
+    expect(markup).not.toContain("aria-controls=");
+  });
+
+  test("label pluralization is correct for both counts and one sibling collapses", () => {
+    expect(sharedVendorKeysLabel(1)).toBe("1 key shares this vendor account");
+    expect(sharedVendorKeysLabel(2)).toBe("2 keys share this vendor account");
+    expect(sharedVendorKeysLabel(3)).toBe("3 keys share this vendor account");
+    const html = renderToStaticMarkup(
+      createElement(XingchiSharedKeysDisclosure, { keys: [sibling], onLink: () => {}, open: false, onToggle: () => {}, listId: "shared-keys-1" }),
+    );
+    expect(html).toContain("2 keys share this vendor account");
+    expect(html).not.toContain("child key");
+    expect(html).toContain('aria-expanded="false"');
+  });
+
+  test("expanding reveals the sibling line, flips aria-expanded, and keeps the Link action wired", () => {
+    const linked: XingchiAccountBalance[] = [];
+    const html = renderToStaticMarkup(
+      createElement(XingchiSharedKeysDisclosure, {
+        keys: [sibling],
+        onLink: (account) => { linked.push(account); },
+        open: true,
+        onToggle: () => {},
+        listId: "shared-keys-1",
+      }),
+    );
+    expect(html).toContain('aria-expanded="true"');
+    expect(html).toContain("child key");
+    expect(html).toContain("no session");
+    expect(html).toContain(">Link<");
+    const controls = html.match(/aria-controls="([^"]+)"/)?.[1] ?? "";
+    expect(controls).not.toBe("");
+    expect(html).toContain(`id="${controls}"`);
+  });
+
+  test("closing again removes the sibling line while keeping the toggle", () => {
+    const html = renderToStaticMarkup(
+      createElement(XingchiSharedKeysDisclosure, { keys: [sibling], onLink: () => {}, open: false, onToggle: () => {}, listId: "shared-keys-1" }),
+    );
+    expect(html).toContain("2 keys share this vendor account");
+    expect(html).not.toContain("child key");
+    expect(html).toContain('aria-expanded="false"');
+  });
+
+  test("clicking the toggle reveals the sibling row and flips aria-expanded", () => {
+    // The disclosure is controlled; this mirrors XingchiVendorGroup's own
+    // `setKeysOpen((current) => !current)` so the click path is exercised.
+    let open = false;
+    const toggle = () => { open = !open; };
+    const render = () => renderToStaticMarkup(
+      createElement(XingchiSharedKeysDisclosure, {
+        keys: [sibling], onLink: () => {}, open, onToggle: toggle, listId: "shared-keys-1",
+      }),
+    );
+    const before = render();
+    expect(before).toContain('aria-expanded="false"');
+    expect(before).not.toContain("child key");
+
+    const tree = XingchiSharedKeysDisclosure({
+      keys: [sibling], onLink: () => {}, open, onToggle: toggle, listId: "shared-keys-1",
+    }) as { props: { children: readonly { type: unknown; props: Record<string, unknown> }[] } };
+    const button = tree.props.children.find((node) => node.type === "button");
+    expect(typeof button?.props.onClick).toBe("function");
+    (button!.props.onClick as () => void)();
+
+    const after = render();
+    expect(after).toContain('aria-expanded="true"');
+    expect(after).toContain("child key");
+    expect(after).toContain('id="shared-keys-1"');
+  });
+
+  test("the Link control inside the expanded list fires onLink with the sibling row", () => {
+    const linked: XingchiAccountBalance[] = [];
+    const tree = XingchiSharedKeysDisclosure({
+      keys: [sibling], onLink: (account) => { linked.push(account); }, open: true, onToggle: () => {}, listId: "shared-keys-1",
+    }) as { props: { children: readonly { type: unknown; props: Record<string, unknown> }[] } };
+    const list = tree.props.children.find((node) => node.props?.id === "shared-keys-1");
+    const row = (list!.props.children as readonly { props: { children: readonly { props: Record<string, unknown> }[] } }[])[0]!;
+    const actions = row.props.children[1] as { props: { children: readonly { type: unknown; props: Record<string, unknown> }[] } };
+    const linkButton = actions.props.children.find((node) => typeof node.props?.onClick === "function");
+    expect(linkButton).toBeDefined();
+    (linkButton!.props.onClick as () => void)();
+    expect(linked).toHaveLength(1);
+    expect(linked[0]!.label).toBe("child key");
+  });
+
+  test("no keys renders nothing", () => {
+    const html = renderToStaticMarkup(
+      createElement(XingchiSharedKeysDisclosure, { keys: [], onLink: () => {}, open: false, onToggle: () => {}, listId: "shared-keys-1" }),
+    );
+    expect(html).toBe("");
   });
 });

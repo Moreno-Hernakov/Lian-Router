@@ -217,6 +217,7 @@ const ACCOUNT_COLUMNS = {
   tenantId: providerAccounts.tenantId,
   label: providerAccounts.label,
   status: providerAccounts.status,
+  isPrimary: providerAccounts.isPrimary,
   maxInflight: providerAccounts.maxInflight,
   networkPoolId: providerAccounts.networkPoolId,
   bypassProxy: providerAccounts.bypassProxy,
@@ -630,6 +631,7 @@ class RouteCatalogRepository {
           capability_profile: capabilityProfile,
           tenant_id: rowTenantId,
           provider_account_id: account.id,
+          is_primary: account.isPrimary,
           ...(account.label ? { provider_account_label: account.label } : {}),
           // Per-account concurrency ceiling: account value wins, else the
           // provider routing panel's `maxInflight`; empty = unlimited.

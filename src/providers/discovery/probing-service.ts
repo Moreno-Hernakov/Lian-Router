@@ -23,6 +23,7 @@ import {
 } from "./discovery-types";
 import type { ProbeDispatchFn, ProbeDispatchOutcome } from "./probe-dispatch";
 import { modelsDevCatalog } from "./models-dev-catalog";
+import { XINGCHI_API_BASE_URL } from "../integrations/xingchi/xingchi-onboarding-config";
 import {
   parseAccountModelCatalog,
   type AccountModelCatalogEntry,
@@ -91,6 +92,18 @@ import {
 
 /** Max models probed concurrently per batch (outside the sequential warm-up). */
 const PROBE_CONCURRENCY = 5;
+
+/**
+ * Output allowance for the empty-content retry only.
+ *
+ * The first attempt asks for `PROBE_MAX_OUTPUT_TOKENS` so a reasoning model
+ * cannot burn a full deliberation pass on a connectivity check. A model that
+ * returns nothing at all gets one streamed retry with room for a reasoning
+ * pass plus a short answer — bounded at 256 instead of the old 1024, because
+ * 1024 tokens of reasoning room was itself the ~90-117 s cost on xingchi's
+ * `gpt-6.1-sol` / `gpt-6-astra` probes.
+ */
+const PROBE_RETRY_MAX_OUTPUT_TOKENS = 256;
 
 /**
  * Max accounts probed concurrently per batch.
@@ -830,6 +843,15 @@ export class ProviderProbingService {
             // Some reasoning models spend the short non-stream probe budget before
             // producing visible text. Retry generically as a streamed probe with a
             // larger output allowance; no provider/model id special case is needed.
+            //
+            // The escalation is bounded on purpose. `PROBE_MAX_OUTPUT_TOKENS` is
+            // deliberately tiny so a reasoning model cannot spend a full
+            // deliberation pass on a connectivity check; this retry exists only
+            // for a model that produced *nothing*, and handing it 1024 tokens
+            // (with the old `medium` effort) is exactly the shape that took
+            // ~117 s on xingchi's `gpt-6.1-sol`. 256 is enough for a reasoning
+            // pass plus a short answer, and the reasoning effort stays at the
+            // probe's own value instead of being raised here.
             events.length = 0;
             ttfbMs = undefined;
             probeSignal = AbortSignal.timeout(probeBudgetMs);
@@ -838,8 +860,8 @@ export class ProviderProbingService {
               stream: true,
               generation_controls: {
                 ...canonicalRequest.generation_controls,
-                max_tokens: 1024,
-                max_output_tokens: 1024,
+                max_tokens: PROBE_RETRY_MAX_OUTPUT_TOKENS,
+                max_output_tokens: PROBE_RETRY_MAX_OUTPUT_TOKENS,
               },
             });
           } finally {
@@ -1110,21 +1132,16 @@ export class ProviderProbingService {
       }
       // A credential-less provider (OpenCode Free) has no account to answer
       // for, so it runs once with an empty credential, exactly as before.
-      const targets: Array<{ readonly id: string | null; readonly secret: string }> =
-        accounts.length > 0
-          ? await Promise.all(
-              accounts.map(async (account) => ({
-                id: account.id,
-                secret: await this.accountSecret(providerId, account.id),
-              })),
-            )
-          : [{ id: null, secret: "" }];
+      const targets: ReadonlyArray<{ readonly id: string | null }> = accounts.length > 0
+        ? accounts
+        : [{ id: null }];
       let synced = 0;
       let anyCatalog = false;
       let firstError: unknown;
       for (const target of targets) {
         try {
-          const plan = await this.discoverModelsPlan(providerId, target.secret, discoveryFetch);
+          const secret = target.id === null ? "" : await this.accountSecret(providerId, target.id);
+          const plan = await this.discoverModelsPlan(providerId, secret, discoveryFetch);
           if (plan === undefined) continue;
           if (plan.discovered.length === 0) {
             if (plan.replaceMode) {
@@ -1251,6 +1268,7 @@ export class ProviderProbingService {
 
   /** Whether the provider's roster requires a credential (registry flag, or a BYOK base URL). */
   private async discoveryNeedsCredential(providerId: string): Promise<boolean> {
+    if (providerId === "xingchi") return true;
     if (await this.providerRegistry.resolveModelDiscovery(providerId)) {
       return this.providerRegistry.modelDiscoveryRequiresCredential(providerId);
     }
@@ -1310,10 +1328,13 @@ export class ProviderProbingService {
   ): Promise<DiscoveryPlan | undefined> {
     const replaceMode = this.providerRegistry.modelDiscoveryMode(providerId) === "replace";
     const providerRow = await this.loadProviderWireRow(providerId);
+    if (providerId === "xingchi" && providerRow?.baseUrl && !["https://xingchiapi.com", "https://xingchiapi.com/v1", XINGCHI_API_BASE_URL].includes(providerRow.baseUrl.replace(/\/+$/, ""))) {
+      throw new GatewayError("invalid_request",409,"Xingchi model discovery requires its official API endpoint");
+    }
     const resolver = await this.providerRegistry.resolveModelDiscovery(providerId);
     if (resolver) {
       const requiresCredential = this.providerRegistry.modelDiscoveryRequiresCredential(providerId);
-      const effectiveBaseUrl = providerRow?.baseUrl ?? providerBaseUrl(providerId) ?? "";
+      const effectiveBaseUrl = providerId === "xingchi" ? XINGCHI_API_BASE_URL : providerRow?.baseUrl ?? providerBaseUrl(providerId);
       let discovered: readonly ModelDefinition[] | null;
       try {
         discovered = await resolver({
@@ -1328,7 +1349,7 @@ export class ProviderProbingService {
           `Model discovery failed for ${providerId}: ${error instanceof Error ? error.message : "unknown error"}`,
         );
       }
-      if (!discovered) {
+      if (!discovered || (providerId === "xingchi" && discovered.length === 0)) {
         throw new GatewayError(
           "transport_unavailable",
           502,
@@ -1340,7 +1361,7 @@ export class ProviderProbingService {
         discovered,
         resolve: (modelId) => resolveDiscoveredWire(modelId, ctx, undefined, this.defaultEndpoints),
         endpointOverrides: ctx.endpointPathsByWireFamily,
-        baseUrl: effectiveBaseUrl,
+        baseUrl: providerId === "xingchi" ? new URL(XINGCHI_API_BASE_URL).origin : effectiveBaseUrl,
         supportedWireFamilies: undefined,
         replaceMode,
       };

@@ -381,6 +381,17 @@ capability filter → provider routing reorder. Returns a `RoutePlan` with order
 serving `rotateCount` requests per account before advancing. Applies per provider:model run, never across providers.
 Every routing snapshot carries `rotateCount`; legacy snapshots normalize to `1` at the snapshot boundary.
 
+Xingchi accounts can be selected with `provider_accounts.is_primary`. Each existing
+provider:model run is partitioned into selected accounts first, then unselected fallback
+accounts, after normal tenant/model/health/capability eligibility. Multiple selections
+are independent; no selection preserves existing ordering. The provider strategy applies
+within each tier, never across provider or combo boundaries. Tier round-robin cursors
+are tenant/provider/model scoped. Planning only previews fallback order: a request-local,
+nonserialized `RoutePlan.on_reserve` commits its fallback cursor once on the first admitted
+fallback reservation, so successful primary traffic does not consume fallback rotation
+and retries keep the request's fixed order. Existing leases, retry classification, and
+attempt budget still decide whether the next candidate is attempted.
+
 **Admission and leases.** `InMemoryAdmissionController` / `RedisAdmissionController` keep per-account inflight buckets
 (`provider:model:account`) with a crash-recovery TTL on Redis derived by `resolveInflightTtlSeconds()` from the upstream
 deadline plus the stream stall budget (600s at the defaults) — the same bound the network-pool selector uses, since both

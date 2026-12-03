@@ -10,13 +10,15 @@
  * no rows. The card renders that state as an empty snapshot, not a zero
  * balance — a zero would read as "spent", which is a different fact.
  */
-import { BarChart3, CalendarCheck, Check, ChevronRight, Link2, Loader2, Power, RefreshCw } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { BarChart3, CalendarCheck, Check, ChevronRight, Gift, Link2, Loader2, Power, RefreshCw, Star, Wallet } from "lucide-react";
+import { useId, useRef, useState, type ReactNode } from "react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { ProviderIcon } from "../../components/ProviderIcon";
 import { Card, CardBody, CardHeader } from "../../components/ui/card";
 import { Inline } from "../../components/ui/inline";
+import { Dialog } from "../../components/ui/dialog";
+import { Input } from "../../components/ui/input";
 import { EmptyState } from "../../components/ui/state";
 import { getErrorMessage } from "../../lib/helpers";
 import {
@@ -25,15 +27,115 @@ import {
   useXingchiAutoClaim,
   useRefreshXingchiBalance,
   useXingchiBalance,
+  useRedeemXingchiCode,
   type XingchiAccountBalance,
   type XingchiAuthState,
   type XingchiCheckinOutcome,
   type XingchiCheckinState,
   type XingchiUnboundSession,
+  type XingchiRedeemResponse,
 } from "../../lib/hooks/quota";
+import type { ProviderAccountResponse } from "../../lib/contracts";
+import { useUpdateProviderAccount } from "../../lib/hooks/providers";
 import { toast } from "../../lib/toast";
 import { XingchiStatsDialog } from "./XingchiStatsDialog";
 import { XingchiLinkSessionDialog } from "./XingchiLinkSessionDialog";
+
+/** Resolve routing keys only from IDs supplied by the tenant-scoped APIs. */
+export function xingchiPrimaryAccounts(
+  rows: readonly XingchiAccountBalance[],
+  accounts: readonly ProviderAccountResponse[],
+): readonly ProviderAccountResponse[] {
+  const sessionIds = new Set(rows.flatMap((row) => row.vendorSessionId ? [row.vendorSessionId] : []));
+  const accountIds = new Set(rows.flatMap((row) => row.providerAccountId ? [row.providerAccountId] : []));
+  return accounts.filter((account) =>
+    account.providerId.trim().toLowerCase() === "xingchi" && account.tenantId != null &&
+    (accountIds.has(account.id) || (account.vendorSessionId != null && sessionIds.has(account.vendorSessionId))),
+  );
+}
+
+export interface XingchiPrimarySaveResult {
+  readonly account: ProviderAccountResponse;
+  readonly isPrimary: boolean;
+  readonly error: string | null;
+}
+
+/** Every request addresses one verified key; failures never undo successful siblings. */
+export async function updateXingchiPrimaryGroup(
+  accounts: readonly ProviderAccountResponse[],
+  isPrimary: boolean,
+  update: (account: ProviderAccountResponse, isPrimary: boolean) => Promise<ProviderAccountResponse>,
+): Promise<readonly XingchiPrimarySaveResult[]> {
+  return Promise.all(accounts.map(async (account) => {
+    try {
+      const saved = (account.isPrimary === true) === isPrimary ? account : await update(account, isPrimary);
+      if ((saved.isPrimary === true) !== isPrimary) throw new Error("Primary status was not saved");
+      return { account, isPrimary, error: null };
+    } catch (error) {
+      return { account, isPrimary: account.isPrimary === true, error: getErrorMessage(error, "Unable to update primary status") };
+    }
+  }));
+}
+
+function XingchiPrimaryAction({ accounts, name }: {
+  readonly accounts: readonly ProviderAccountResponse[];
+  readonly name: string;
+}): ReactNode {
+  const update = useUpdateProviderAccount();
+  const saving = useRef(false);
+  const [pending, setPending] = useState(false);
+  const [attempt, setAttempt] = useState<{
+    target: boolean;
+    results: readonly XingchiPrimarySaveResult[];
+    error: string | null;
+  } | null>(null);
+  const current = accounts.map((account) => {
+    const result = attempt?.results.find((entry) => entry.account === account);
+    return result ? { ...account, isPrimary: result.isPrimary } : account;
+  });
+  const count = current.filter((account) => account.isPrimary === true).length;
+  const isPrimary = count === current.length;
+  const partial = count > 0 && !isPrimary;
+  const run = async () => {
+    if (saving.current) return;
+    saving.current = true;
+    setPending(true);
+    const target = attempt?.error ? attempt.target : !isPrimary;
+    const results = await updateXingchiPrimaryGroup(current, target, (account, value) =>
+      update.mutateAsync({ providerId: account.providerId, accountId: account.id, request: { isPrimary: value } }),
+    );
+    const failures = results.filter((result) => result.error !== null);
+    const error = failures.length > 0
+      ? `${failures.length}/${accounts.length} kunci gagal diperbarui: ${failures[0]!.error}. Klik untuk mencoba lagi.`
+      : null;
+    setAttempt({ target, results: results.map((result, index) => ({ ...result, account: accounts[index]! })), error });
+    setPending(false);
+    saving.current = false;
+    if (error) toast.error("Primary update failed", error);
+  };
+
+  if (accounts.length === 0) return null;
+  return (
+    <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: "3px" }}>
+      <Button
+        size="sm"
+        variant="secondary"
+        icon={pending ? <Loader2 size={12} className="animate-spin" /> : isPrimary ? undefined : <Star size={12} />}
+        style={isPrimary ? { color: "var(--green)", background: "var(--green-soft)", borderColor: "transparent", height: "24px", padding: "0 8px" } : undefined}
+        aria-label={`${attempt?.error ? "Coba lagi" : isPrimary ? "Hapus utama" : "Jadikan utama"}: ${name} (${accounts.length} kunci)`}
+        aria-pressed={partial ? "mixed" : isPrimary}
+        aria-busy={pending}
+        disabled={pending}
+        onClick={() => void run()}
+        title={isPrimary ? "Hapus preferensi utama; semua kunci vendor ini tetap tersedia sebagai fallback" : "Utamakan semua kunci vendor ini; akun lain tetap tersedia sebagai fallback"}
+      >
+        {pending ? "Menyimpan…" : attempt?.error ? "Coba lagi" : isPrimary ? <><span>Utama</span><Check size={12} aria-hidden="true" /></> : "Jadikan utama"}
+      </Button>
+      {partial ? <span style={{ fontSize: "11px", color: "var(--text-secondary)" }}>{count}/{accounts.length} utama</span> : null}
+      {attempt?.error ? <span role="alert" style={{ maxWidth: "240px", fontSize: "11px", color: "var(--red)" }}>{attempt.error}</span> : null}
+    </div>
+  );
+}
 
 export function supportsXingchiBalance(providerId: string): boolean {
   return providerId.trim().toLowerCase() === "xingchi";
@@ -85,18 +187,101 @@ function checkinState(
   return { text: `available, next at ${formatClock(checkin.nextClaimAt)}`, tone: "info" };
 }
 
+/** The form displays only named receipt fields, never the upstream message. */
+export function XingchiRedeemForm({ targetLabel, code, pending, result, error, onCodeChange, onRedeem, onClose }: {
+  readonly targetLabel: string;
+  readonly code: string;
+  readonly pending: boolean;
+  readonly result: XingchiRedeemResponse | null;
+  readonly error: string | null;
+  readonly onCodeChange: (code: string) => void;
+  readonly onRedeem: (code: string) => void;
+  readonly onClose: () => void;
+}): ReactNode {
+  const ready = !pending && code.trim().length > 0;
+  const kind = result?.type === "balance" || result?.type === "admin_balance" ? "Balance credit"
+    : result?.type === "concurrency" || result?.type === "admin_concurrency" ? "Concurrency credit" : "Subscription";
+  return (
+    <form onSubmit={(event) => {
+      event.preventDefault();
+      if (ready) onRedeem(code.trim());
+    }} style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
+      <p style={{ margin: 0, fontSize: "13px", color: "var(--text-secondary)" }}>
+        Redeem for <strong style={{ color: "var(--text-primary)" }}>{targetLabel}</strong>. This changes this vendor account only.
+      </p>
+      <Input id="xingchi-redeem-code" label="Redeem code" value={code} onChange={(event) => onCodeChange(event.target.value)}
+        autoComplete="off" spellCheck={false} autoCapitalize="none" disabled={pending} />
+      {error ? <p role="alert" style={{ margin: 0, fontSize: "12px", color: "var(--red)" }}>{error}</p> : null}
+      {result ? (
+        <div role="status" style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "12px", color: "var(--text-primary)" }}>
+          <strong>Code redeemed.</strong>
+          <span>{kind}: {result.value.toLocaleString("en-US")}</span>
+          {result.new_balance !== undefined ? <span>New balance: {result.new_balance.toLocaleString("en-US")}</span> : null}
+          {result.new_concurrency !== undefined ? <span>New concurrency: {result.new_concurrency.toLocaleString("en-US")}</span> : null}
+          {result.group_name !== undefined ? <span>Group: {result.group_name}</span> : null}
+          {result.validity_days !== undefined ? <span>Validity: {result.validity_days} days</span> : null}
+        </div>
+      ) : null}
+      <Inline gap="8px" style={{ justifyContent: "flex-end" }}>
+        <Button type="button" variant="secondary" onClick={onClose} disabled={pending}>Close</Button>
+        <Button type="submit" disabled={!ready} icon={pending ? <Loader2 size={13} className="animate-spin" /> : <Gift size={13} />}>
+          {pending ? "Redeeming…" : "Redeem code"}
+        </Button>
+      </Inline>
+    </form>
+  );
+}
+
+function XingchiRedeemDialog({ vendorSessionId, email, label, onClose }: {
+  readonly vendorSessionId: string;
+  readonly email: string | null;
+  readonly label: string;
+  readonly onClose: () => void;
+}): ReactNode {
+  const mutation = useRedeemXingchiCode(vendorSessionId, email);
+  const [code, setCode] = useState("");
+  const [result, setResult] = useState<XingchiRedeemResponse | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const submitting = useRef(false);
+  const close = () => {
+    if (submitting.current) return;
+    setCode("");
+    setResult(null);
+    setError(null);
+    onClose();
+  };
+  const redeem = async (value: string) => {
+    if (submitting.current || !value.trim()) return;
+    submitting.current = true;
+    setError(null);
+    setResult(null);
+    try {
+      const receipt = await mutation.redeem(value);
+      setCode("");
+      setResult(receipt);
+    } catch {
+      setError("Code could not be redeemed. Check the account and code; if the outcome is uncertain, verify the vendor account before trying again.");
+    } finally {
+      submitting.current = false;
+    }
+  };
+  return (
+    <Dialog open onClose={close} title="Redeem code" description={`Redeem a code for ${label}`} width={480}>
+      <XingchiRedeemForm targetLabel={label} code={code} pending={mutation.isPending} result={result} error={error}
+        onCodeChange={(value) => { setCode(value); setResult(null); setError(null); }} onRedeem={(value) => void redeem(value)} onClose={close} />
+    </Dialog>
+  );
+}
+
 /** One account row: email, balance, check-in state, its own check-in button. */
-function XingchiAccountRow({
-  account,
-  busy,
-  onCheckin,
-  onStats,
-  onLink,
-}: {
+function XingchiAccountRow({ account, primaryAccounts, busy, onCheckin, onStats, onDedicated, onRedeem, onLink }: {
   readonly account: XingchiAccountBalance;
+  readonly primaryAccounts: readonly ProviderAccountResponse[];
   readonly busy: boolean;
   readonly onCheckin: (email: string) => void;
   readonly onStats: (account: XingchiAccountBalance) => void;
+  readonly onDedicated: (account: XingchiAccountBalance) => void;
+  readonly onRedeem: (account: XingchiAccountBalance) => void;
   readonly onLink: (account: XingchiAccountBalance) => void;
 }): ReactNode {
   const state = checkinState(account.checkin, account.authState);
@@ -105,83 +290,41 @@ function XingchiAccountRow({
   const name = account.email ?? account.label ?? "xingchi account";
 
   return (
-    <div
-      style={{
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "space-between",
-        gap: "12px",
-        padding: "8px 12px",
-        border: "1px solid var(--border)",
-        borderRadius: "8px",
-      }}
-    >
+    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px", padding: "8px 12px", border: "1px solid var(--border)", borderRadius: "8px" }}>
       <div style={{ display: "flex", flexDirection: "column", gap: "2px", minWidth: 0 }}>
-        <span style={{ fontSize: "13px", fontWeight: 500, color: "var(--text-primary)" }}>
-          {name}
-        </span>
+        <span style={{ fontSize: "13px", fontWeight: 500, color: "var(--text-primary)" }}>{name}</span>
         <Inline gap="6px">
           {account.auth === "api_key_only" ? <Badge tone="warn">session not linked</Badge> : null}
           {account.auth === "unlinked" ? <Badge tone="disabled">unlinked</Badge> : null}
           {sessionLinked ? <Badge tone={state.tone}>{state.text}</Badge> : null}
-          {account.error !== null ? (
-            <span style={{ fontSize: "11.5px", color: "var(--text-secondary)" }}>{account.error}</span>
-          ) : null}
+          {account.error !== null ? <span style={{ fontSize: "11.5px", color: "var(--text-secondary)" }}>{account.error}</span> : null}
         </Inline>
       </div>
       <Inline gap="12px">
         <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: "1px" }}>
-          <span style={{ fontSize: "13px", fontWeight: 600, color: "var(--text-primary)" }}>
-            {formatMoney(account.balance)}
-          </span>
-          <span style={{ fontSize: "11px", color: "var(--text-tertiary)" }}>
-            recharged {formatMoney(account.totalRecharged)}
-          </span>
+          <span style={{ fontSize: "13px", fontWeight: 600, color: "var(--text-primary)" }}>{formatMoney(account.balance)}</span>
+          <span style={{ fontSize: "11px", color: "var(--text-tertiary)" }}>recharged {formatMoney(account.totalRecharged)}</span>
         </div>
-        {account.providerAccountId !== null && account.auth !== "session" ? (
-          <Button
-            variant="secondary"
-            size="sm"
-            icon={<Link2 size={13} />}
-            onClick={() => onLink(account)}
-            title={`Link the vendor dashboard session for ${name} to read quota and check-in`}
-          >
-            Link session
-          </Button>
-        ) : null}
-        <Button
-          variant="secondary"
-          size="sm"
-          icon={<BarChart3 size={13} />}
-          onClick={() => onStats(account)}
-          title={`Vendor quota, rebates and lucky-wheel state for ${name}`}
-        >
-          Stats
+        <Button variant="secondary" size="sm" icon={<Wallet size={13} />}
+          disabled={!sessionLinked || account.authState === "needs_login"} onClick={() => onDedicated(account)}
+          aria-label={`Dedicated quota for ${name}`}
+          title={!sessionLinked ? "Dedicated quota needs a linked vendor dashboard session" : account.authState === "needs_login" ? "Reconnect the vendor dashboard session to read dedicated quota" : `Read vendor-reported dedicated quota for ${name}; separate from the main balance`}>
+          Dedicated quota
         </Button>
-        <Button
-          variant="secondary"
-          size="sm"
-          icon={
-            busy ? (
-              <Loader2 size={13} className="animate-spin" />
-            ) : settled ? (
-              <Check size={13} />
-            ) : (
-              <CalendarCheck size={13} />
-            )
-          }
+        {account.vendorSessionId ? (
+          <Button variant="secondary" size="sm" icon={<Gift size={13} />}
+            disabled={!sessionLinked || account.authState === "needs_login"} aria-label={`Redeem code for ${name}`}
+            onClick={() => onRedeem(account)} title={`Redeem a code for ${name}; applies only to this vendor account`}>Redeem</Button>
+        ) : null}
+        <XingchiPrimaryAction accounts={primaryAccounts} name={name} />
+        {account.providerAccountId !== null && account.auth !== "session" ? (
+          <Button variant="secondary" size="sm" icon={<Link2 size={13} />} onClick={() => onLink(account)} title={`Link the vendor dashboard session for ${name} to read quota and check-in`}>Link session</Button>
+        ) : null}
+        <Button variant="secondary" size="sm" icon={<BarChart3 size={13} />} onClick={() => onStats(account)} title={`Vendor quota, rebates and lucky-wheel state for ${name}`}>Stats</Button>
+        <Button variant="secondary" size="sm" icon={busy ? <Loader2 size={13} className="animate-spin" /> : settled ? <Check size={13} /> : <CalendarCheck size={13} />}
           disabled={busy || settled || !sessionLinked}
-          onClick={() => {
-            if (account.email !== null) onCheckin(account.email);
-          }}
-          title={
-            !sessionLinked
-              ? "Check-in needs the vendor dashboard session for this email; an API key cannot claim it."
-              : settled
-                ? "Nothing to claim for this account right now."
-                : `Run today's xingchi check-in for ${name}`
-          }
-        >
+          onClick={() => { if (account.email !== null) onCheckin(account.email); }}
+          title={!sessionLinked ? "Check-in needs the vendor dashboard session for this email; an API key cannot claim it." : settled ? "Nothing to claim for this account right now." : `Run today's xingchi check-in for ${name}`}>
           {busy ? "Checking in…" : settled ? "Checked in" : "Check in"}
         </Button>
       </Inline>
@@ -199,12 +342,12 @@ function XingchiAccountRow({
  * unrelated keys are never merged on a guess.
  */
 function vendorKeyOf(account: XingchiAccountBalance): string | null {
-  if (account.email !== null && account.email.trim().length > 0) {
-    return account.email.trim().toLowerCase();
-  }
-  const label = account.label?.trim() ?? "";
-  if (label.includes("@")) return label.toLowerCase();
-  return account.providerAccountId;
+  if (account.vendorSessionId) return `session:${account.vendorSessionId}`;
+  const email = account.email?.trim().toLowerCase();
+  if (email) return `email:${email}`;
+  const label = account.label?.trim().toLowerCase() ?? "";
+  if (label.includes("@")) return `email:${label}`;
+  return account.providerAccountId === null ? null : `account:${account.providerAccountId}`;
 }
 
 /** Buckets rows by vendor login, preserving catalog order. */
@@ -225,40 +368,59 @@ function groupByVendor(
   return groups;
 }
 
+/** Total keys under one vendor login, phrased as the disclosure label. */
+export function sharedVendorKeysLabel(total: number): string {
+  return total === 1 ? "1 key shares this vendor account" : `${total} keys share this vendor account`;
+}
+
 /**
- * One vendor login: the balance row plus every key registered under it.
+ * Sibling keys under one vendor login, behind a collapsed disclosure.
  *
- * Two API keys on one login used to render as two accounts, which disagreed
- * with the Accounts card and made the shared balance look doubled. The header
- * keeps the single balance/check-in/stats/link controls; the nested lines name
- * each key so the operator can tell which one serves which group.
+ * The header already owns the balance and the actions; the shared-key lines are
+ * reference data, so they stay folded until asked for. Each vendor group mounts
+ * its own instance, which is why the open state is local.
  */
-function XingchiVendorGroup({
-  accounts,
-  busyEmail,
-  onCheckin,
-  onStats,
-  onLink,
-}: {
-  readonly accounts: readonly XingchiAccountBalance[];
-  readonly busyEmail: string | null | undefined;
-  readonly onCheckin: (email: string) => void;
-  readonly onStats: (account: XingchiAccountBalance) => void;
+export function XingchiSharedKeysDisclosure({ keys, onLink, open, onToggle, listId }: {
+  readonly keys: readonly XingchiAccountBalance[];
   readonly onLink: (account: XingchiAccountBalance) => void;
+  readonly open: boolean;
+  readonly onToggle: () => void;
+  readonly listId: string;
 }): ReactNode {
-  const primary = accounts[0]!;
-  const keys = accounts.slice(1);
+  if (keys.length === 0) return null;
+  const sharedKeyCount = keys.length + 1;
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-      <XingchiAccountRow
-        account={primary}
-        busy={busyEmail === primary.email}
-        onCheckin={onCheckin}
-        onStats={onStats}
-        onLink={onLink}
-      />
-      {keys.length > 0 ? (
+    <>
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-expanded={open}
+        aria-controls={listId}
+        style={{
+          display: "inline-flex",
+          alignItems: "center",
+          gap: "4px",
+          alignSelf: "flex-start",
+          background: "none",
+          border: 0,
+          padding: "1px 0",
+          marginLeft: "12px",
+          cursor: "pointer",
+          color: "var(--text-tertiary)",
+          fontSize: "11px",
+          lineHeight: "16px",
+          textAlign: "left",
+        }}
+      >
+        <ChevronRight
+          size={12}
+          style={{ transform: open ? "rotate(90deg)" : "none", transition: "transform 120ms" }}
+        />
+        {sharedVendorKeysLabel(sharedKeyCount)}
+      </button>
+      {open ? (
         <div
+          id={listId}
           style={{
             display: "flex",
             flexDirection: "column",
@@ -268,9 +430,6 @@ function XingchiVendorGroup({
             marginLeft: "12px",
           }}
         >
-          <span style={{ fontSize: "11px", color: "var(--text-tertiary)" }}>
-            {accounts.length} keys share this vendor account
-          </span>
           {keys.map((key) => (
             <Inline
               key={key.providerAccountId ?? key.label ?? "xingchi-key"}
@@ -296,6 +455,63 @@ function XingchiVendorGroup({
           ))}
         </div>
       ) : null}
+    </>
+  );
+}
+
+/**
+ * One vendor login: the balance row plus every key registered under it.
+ *
+ * Two API keys on one login used to render as two accounts, which disagreed
+ * with the Accounts card and made the shared balance look doubled. The header
+ * keeps the single balance/check-in/stats/link controls; the nested lines name
+ * each key so the operator can tell which one serves which group.
+ */
+function XingchiVendorGroup({
+  accounts,
+  providerAccounts,
+  busyEmail,
+  onCheckin,
+  onStats,
+  onDedicated,
+  onRedeem,
+  onLink,
+}: {
+  readonly accounts: readonly XingchiAccountBalance[];
+  readonly providerAccounts: readonly ProviderAccountResponse[];
+  readonly busyEmail: string | null | undefined;
+  readonly onCheckin: (email: string) => void;
+  readonly onStats: (account: XingchiAccountBalance) => void;
+  readonly onDedicated: (account: XingchiAccountBalance) => void;
+  readonly onRedeem: (account: XingchiAccountBalance) => void;
+  readonly onLink: (account: XingchiAccountBalance) => void;
+}): ReactNode {
+  const primary = accounts[0]!;
+  const primaryAccounts = xingchiPrimaryAccounts(accounts, providerAccounts);
+  // A quota session may name only its representative key. Keep every verified
+  // sibling visible under the same native vendor header and Link layout.
+  const [keysOpen, setKeysOpen] = useState(false);
+  const keysListId = useId();
+  const represented = new Set(accounts.flatMap((account) => account.providerAccountId ? [account.providerAccountId] : []));
+  const keys: readonly XingchiAccountBalance[] = [
+    ...accounts.slice(1),
+    ...primaryAccounts.filter((account) => !represented.has(account.id)).map((account) => ({
+      ...primary, providerAccountId: account.id, vendorSessionId: account.vendorSessionId, label: account.label,
+    })),
+  ];
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+      <XingchiAccountRow
+        account={primary}
+        primaryAccounts={primaryAccounts}
+        busy={busyEmail === primary.email}
+        onCheckin={onCheckin}
+        onStats={onStats}
+        onDedicated={onDedicated}
+        onRedeem={onRedeem}
+        onLink={onLink}
+      />
+      <XingchiSharedKeysDisclosure keys={keys} onLink={onLink} open={keysOpen} onToggle={() => setKeysOpen((current) => !current)} listId={keysListId} />
     </div>
   );
 }
@@ -402,15 +618,25 @@ function summarize(results: readonly XingchiCheckinOutcome[]): string {
   return parts.length > 0 ? parts.join(" · ") : "nothing to claim";
 }
 
-export function XingchiBalanceCard({ providerId }: { readonly providerId: string }): ReactNode {
+export function XingchiBalanceCard({
+  providerId,
+  providerAccounts = [],
+}: {
+  readonly providerId: string;
+  readonly providerAccounts?: readonly ProviderAccountResponse[];
+}): ReactNode {
   const balance = useXingchiBalance();
   const refreshBalance = useRefreshXingchiBalance();
   const checkin = useTriggerXingchiCheckin();
   const autoClaim = useXingchiAutoClaim();
   const setAutoClaim = useSetXingchiAutoClaim();
   const [summary, setSummary] = useState<string | null>(null);
-  const [statsAccount, setStatsAccount] = useState<XingchiAccountBalance | null>(null);
+  const [statsView, setStatsView] = useState<{
+    readonly account: XingchiAccountBalance;
+    readonly dedicatedOnly: boolean;
+  } | null>(null);
   const [linkAccount, setLinkAccount] = useState<XingchiAccountBalance | null>(null);
+  const [redeemAccount, setRedeemAccount] = useState<XingchiAccountBalance | null>(null);
   const autoEnabled = autoClaim.data?.enabled === true;
 
   if (!supportsXingchiBalance(providerId)) return null;
@@ -550,9 +776,12 @@ export function XingchiBalanceCard({ providerId }: { readonly providerId: string
                   <XingchiVendorGroup
                     key={vendorKeyOf(group[0]!) ?? group[0]!.providerAccountId ?? "xingchi-row"}
                     accounts={group}
+                    providerAccounts={providerAccounts}
                     busyEmail={checkin.isPending ? checkin.variables?.email : undefined}
                     onCheckin={runCheckin}
-                    onStats={setStatsAccount}
+                    onStats={(account) => setStatsView({ account, dedicatedOnly: false })}
+                    onDedicated={(account) => setStatsView({ account, dedicatedOnly: true })}
+                    onRedeem={setRedeemAccount}
                     onLink={setLinkAccount}
                   />
                 ))}
@@ -574,12 +803,18 @@ export function XingchiBalanceCard({ providerId }: { readonly providerId: string
       onLinked={() => void balance.refetch()}
     />
     <XingchiStatsDialog
-      open={statsAccount !== null}
-      email={statsAccount?.email ?? null}
-      auth={statsAccount?.auth ?? "unlinked"}
-      label={statsAccount?.email ?? statsAccount?.label ?? "xingchi account"}
-      onClose={() => setStatsAccount(null)}
+      open={statsView !== null}
+      email={statsView?.account.email ?? null}
+      auth={statsView?.account.auth ?? "unlinked"}
+      label={statsView?.account.email ?? statsView?.account.label ?? "xingchi account"}
+      dedicatedOnly={statsView?.dedicatedOnly ?? false}
+      onClose={() => setStatsView(null)}
     />
+    {redeemAccount?.vendorSessionId ? (
+      <XingchiRedeemDialog key={redeemAccount.vendorSessionId} vendorSessionId={redeemAccount.vendorSessionId}
+        email={redeemAccount.email} label={redeemAccount.email ?? redeemAccount.label ?? "Xingchi vendor account"}
+        onClose={() => setRedeemAccount(null)} />
+    ) : null}
     </>
   );
 }

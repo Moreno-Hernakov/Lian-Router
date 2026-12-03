@@ -430,32 +430,18 @@ export interface CreateProviderAccountRequest {
   label?: string;
   credentialKind: CredentialKind;
   secret: string;
-  /** null inherits the provider routing default; no provider default means unlimited. */
   maxInflight?: number | null;
-  /**
-   * Proxy pool this account must egress through. Omitted/null joins the
-   * tenant's provider-wide pool group. The pool must belong to the caller's
-   * tenant; the binding is mandatory at dispatch, so an unavailable pool skips
-   * the account instead of dialing direct.
-   *
-   * Mutually exclusive with `bypassProxy`: a request carrying both is rejected,
-   * because the row would have no defined egress.
-   */
   networkPoolId?: string | null;
-  /**
-   * Dial direct, ignoring the tenant's pool group. The per-account override of
-   * `provider_routing_settings.bypass_proxy` (hence the name).
-   *
-   * The three egress modes are: this flag (`direct`), a bound pool, or an unset
-   * pool with this false (`group` — the tenant's provider-wide pool group).
-   */
   bypassProxy?: boolean;
+  vendorSessionId?: string | null;
 }
 /** Patch accepted when editing or revoking an existing account. */
 export interface UpdateProviderAccountRequest {
   label?: string;
   secret?: string;
   status?: AccountStatus;
+  /** Xingchi-only preferred tier. Omitted leaves the account's selection unchanged. */
+  isPrimary?: boolean;
   /** null inherits the provider routing default; no provider default means unlimited. */
   maxInflight?: number | null;
   /**
@@ -490,14 +476,12 @@ export interface ProviderAccountResponse {
   accountEmail: string | null;
   credentialKind: CredentialKind;
   status: string;
+  /** Selected Xingchi accounts route before eligible unselected accounts. */
+  isPrimary?: boolean;
   /** null inherits the provider routing default; no provider default means unlimited. */
   maxInflight: number | null;
-  /**
-   * Proxy pool this account must egress through; null joins the tenant's
-   * provider-wide pool group. The pool id, not a label: the dashboard joins it
-   * against the pool list it already loads, so a renamed pool cannot leave a
-   * stale label on the account.
-   */
+  /** Tenant-scoped Xingchi dashboard identity that owns this key, if linked. */
+  vendorSessionId?: string | null;
   networkPoolId: string | null;
   /**
    * True when this account dials direct, ignoring the tenant's pool group.

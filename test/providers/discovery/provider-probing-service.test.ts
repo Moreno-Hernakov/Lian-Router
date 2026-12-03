@@ -357,6 +357,172 @@ describe("ProviderProbingService discovery hardening", () => {
     expect(updates.map((row) => (row as { status?: string }).status)).toEqual(["active"]);
   });
 
+  test("probeModel fails over past an account whose catalog does not serve the model", async () => {
+    // The reported bug: account #1 answered the vendor's own
+    // `404 {"type":"model_not_found"}` ("Model X is not supported by any
+    // configured account in this group") while account #2 listed the model.
+    // The 404 classified as non-retryable `invalid_request`, so the failover
+    // loop broke after the first account and the operator read "not supported"
+    // for a model the provider does serve. The marker now maps to
+    // `model_not_found`, which is retryable, so the probe reaches account #2.
+    // Both rows list the model — account #1's catalog is stale, which is the
+    // reported shape: the gate admits it, the vendor then refuses it.
+    const stale = {
+      id: "a-stale",
+      tenantId: "tenant-1",
+      providerId: "openai",
+      status: "active",
+      cooldownUntil: null,
+      credentialKind: "api_key",
+      credentialCiphertext: encryptCredential("sk-stale"),
+      modelCatalog: [{ modelId: "gpt-6-astra" }],
+      modelCooldowns: null,
+      consecutiveFailures: 0,
+    };
+    const withModel = {
+      ...stale,
+      id: "a-astra",
+      credentialCiphertext: encryptCredential("sk-astra"),
+    };
+    const db = {
+      select: (_columns?: unknown) => ({
+        from: (table: unknown) => ({
+          where: (_condition?: unknown) => {
+            const rows =
+              table === providers
+                ? [{ requiresAccount: true, compatibilityProfile: null }]
+                : table === providerAccounts
+                  ? [stale, withModel]
+                  : [];
+            const columnsRecord =
+              _columns !== null && typeof _columns === "object" ? _columns : {};
+            return Object.assign(Promise.resolve(rows), {
+              limit: async (_n?: number) =>
+                table === providerAccounts
+                  ? "systemPrompt" in columnsRecord
+                    ? [{ id: "prompt-only", systemPrompt: null }]
+                    : [rows[credentialLoads++ % rows.length]]
+                  : rows,
+            });
+          },
+        }),
+      }),
+      update: (_table: unknown) => ({
+        set: (_values: unknown) => ({ where: async (_condition?: unknown) => [] }),
+      }),
+      insert: (_table: unknown) => ({ values: async (_values: unknown) => [] }),
+    };
+    let credentialLoads = 0;
+    const dialed: string[] = [];
+    const probing = probingService(db, {
+      snapshotInvalidator: { invalidate: async () => true },
+      outboundFetchFor: () =>
+        ((_input: unknown, init?: RequestInit) => {
+          const authorization = new Headers(init?.headers).get("authorization") ?? "";
+          dialed.push(authorization);
+          if (authorization.includes("stale")) {
+            return Promise.resolve(
+              new Response(
+                JSON.stringify({
+                  error: {
+                    message: 'Model "gpt-6-astra" is not supported by any configured account in this group',
+                    type: "model_not_found",
+                  },
+                }),
+                { status: 404, headers: { "content-type": "application/json" } },
+              ),
+            );
+          }
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                object: "response",
+                status: "completed",
+                output: [{ type: "message", content: [{ type: "output_text", text: "ok" }] }],
+              }),
+              { status: 200, headers: { "content-type": "application/json" } },
+            ),
+          );
+        }) as unknown as typeof fetch as never,
+    });
+
+    const result = await probing.probeModel("tenant-1", "openai", {
+      modelId: "gpt-6-astra",
+      wireFamily: "responses",
+    });
+
+    expect(result.ok).toBe(true);
+    expect(result.accountId).toBe("a-astra");
+    expect(dialed).toHaveLength(2);
+  });
+
+  test("probeModel still stops after one account on a request-shape failure", async () => {
+    // Counter-case: a 400 is identical for every credential in the pool, so the
+    // new failover must not turn it into a twelve-account sweep.
+    const row = {
+      id: "a-shape",
+      tenantId: "tenant-1",
+      providerId: "openai",
+      status: "active",
+      cooldownUntil: null,
+      credentialKind: "api_key",
+      credentialCiphertext: encryptCredential("sk-shape"),
+      modelCatalog: [{ modelId: "gpt-6-astra" }],
+      modelCooldowns: null,
+      consecutiveFailures: 0,
+    };
+    const db = {
+      select: (_columns?: unknown) => ({
+        from: (table: unknown) => ({
+          where: (_condition?: unknown) => {
+            const rows =
+              table === providers
+                ? [{ requiresAccount: true, compatibilityProfile: null }]
+                : table === providerAccounts
+                  ? [row, { ...row, id: "a-shape-2", credentialCiphertext: encryptCredential("sk-shape-2") }]
+                  : [];
+            const columnsRecord =
+              _columns !== null && typeof _columns === "object" ? _columns : {};
+            return Object.assign(Promise.resolve(rows), {
+              limit: async (_n?: number) =>
+                table === providerAccounts
+                  ? "systemPrompt" in columnsRecord
+                    ? [{ id: "prompt-only", systemPrompt: null }]
+                    : [rows[0]]
+                  : rows,
+            });
+          },
+        }),
+      }),
+      update: (_table: unknown) => ({
+        set: (_values: unknown) => ({ where: async (_condition?: unknown) => [] }),
+      }),
+      insert: (_table: unknown) => ({ values: async (_values: unknown) => [] }),
+    };
+    const dialed: string[] = [];
+    const probing = probingService(db, {
+      snapshotInvalidator: { invalidate: async () => true },
+      outboundFetchFor: () =>
+        ((_input: unknown, init?: RequestInit) => {
+          dialed.push(new Headers(init?.headers).get("authorization") ?? "");
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({ error: { message: "invalid input shape", type: "invalid_request_error" } }),
+              { status: 400, headers: { "content-type": "application/json" } },
+            ),
+          );
+        }) as unknown as typeof fetch as never,
+    });
+
+    const result = await probing.probeModel("tenant-1", "openai", {
+      modelId: "gpt-6-astra",
+      wireFamily: "responses",
+    });
+
+    expect(result.ok).toBe(false);
+    expect(dialed).toHaveLength(1);
+  });
+
   test("probeModel retries a refused CONNECT on another exit and cools the failed pool", async () => {
     // A proxy that answers CONNECT with 504 never opened a tunnel, so no
     // upstream saw the request. Treating it as the account's outcome burned

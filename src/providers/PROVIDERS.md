@@ -235,6 +235,10 @@ exclusive `gateway_user_agent` (boolean) instead stamps `user-agent: LianRouter/
 `POST /providers/connection-test` (ad-hoc, unsaved provider) reuses the same derivation to probe
 `GET <base>/v1/models` with the matching auth header before anything is persisted.
 
+**Xingchi adapter and model discovery.** The default registry registers a real Xingchi API-key adapter using the shared OpenAI-compatible adapter factory. Probe and runtime dispatch resolve that same registration, including legacy persisted provider rows with no `base_url`. Chat, Responses, and Messages use the official `api.xingchiapi.com` origin with `/v1` endpoint paths, so previously persisted `/v1/*` catalog paths remain dispatchable. The registered credential-scoped discovery capability reads `/v1/models` through the injected validated outbound fetch, maps Claude ids to Messages, and retains the existing per-account catalogs/union behavior. No synthetic model catalog is registered. Explicit BYOK rows still use the normal registration/update path; authorization, selected-account credentials, network pools, and SSRF validation remain unchanged.
+
+**Xingchi Astra metadata provenance.** Only the exact `xingchi/gpt-6-astra` discovery row disables catalog/default metadata fallback. Vendor-specific limits and Vision, Tools, and Reasoning support remain unknown unless explicitly declared in the upstream row: absent limits stay `null`, and absent capabilities stay unadvertised, not confirmed unsupported. No 200k/64k limits or capability support are inferred from another provider. Sibling Sol/Claude rows and other providers retain their existing behavior; Sol WebSearch remains unverified. Previously discovered database metadata stays stale until an explicit metadata-only catalog sync; this policy change does not refresh it automatically.
+
 ## Seeding / catalog / discovery flow
 
 1. **Static source of truth**: per-provider `*_MODELS` arrays built with `defineModel`, with limits/cost

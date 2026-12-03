@@ -1,3 +1,4 @@
+import { createXingchiKeyCreationRoutes } from "./xingchi-key-creation";
 import { Elysia } from "elysia";
 import { consoleErrorHandler } from "../shared/errors";
 import { registerAccountQuotaGlobalRoutes } from "./account-quota-global";
@@ -24,5 +25,6 @@ export function createAccountQuotaRoutes(deps: AccountQuotaRoutesDeps): Elysia {
   registerAccountQuotaTenantRoutes(app, deps, refreshDeps);
   registerAccountQuotaGlobalRoutes(app, deps, refreshDeps);
   registerProviderNotificationRoutes(app, deps);
+  if (deps.xingchiKeyCreation !== undefined) app.use(createXingchiKeyCreationRoutes(deps.xingchiKeyCreation));
   return app;
 }

@@ -4,7 +4,7 @@ import { ConsoleDomainError } from "../../shared/errors";
 import { parseCustomProviderId, isBundledProviderId, type ModelDefinition, type ProviderRegistry } from "../../../providers/provider-registry";
 import { globalOrOwnedBy, ownedByOnly } from "../../../persistence/tenant-scope";
 import type { LianRouterDatabase } from "../../../persistence/postgres";
-import { models, networkPools, providerAccounts, providers, telemetryEvents, telemetryUsageTotals, tenantDisabledModels } from "../../../persistence/schema";
+import { models, networkPools, providerAccounts, providers, telemetryEvents, telemetryUsageTotals, tenantDisabledModels, xingchiVendorSessions } from "../../../persistence/schema";
 import type { WireFamily } from "../../../transport/canonical-model";
 import { listAccountHealthEvents, recoverAccount, type AccountHealthEventRecord } from "../../../providers/operations/account-health-service";
 import { encryptCredential, hashSecret } from "../../../security/crypto";
@@ -750,6 +750,13 @@ export class DrizzleProviderCatalogStore implements ProviderCatalogStore {
       );
     }
     if (networkPoolId !== null) await this.assertPoolOwnedByTenant(tenantId, networkPoolId);
+    let linkedEmail: string | null = null;
+    if (request.vendorSessionId != null) {
+      const [session] = await this.db.select({ email: xingchiVendorSessions.email }).from(xingchiVendorSessions)
+        .where(and(eq(xingchiVendorSessions.id, request.vendorSessionId), eq(xingchiVendorSessions.tenantId, tenantId))).limit(1);
+      if (providerId !== "xingchi" || !session) throw new ConsoleDomainError("vendor_session_not_found", 400, "The vendor session is not available to this tenant");
+      linkedEmail = session.email;
+    }
     try {
       const rows = await this.db
         .insert(providerAccounts)
@@ -760,6 +767,8 @@ export class DrizzleProviderCatalogStore implements ProviderCatalogStore {
           credentialCiphertext: encryptCredential(request.secret),
           ...(credentialFingerprint ? { credentialFingerprint } : {}),
           credentialKind: request.credentialKind,
+          vendorSessionId: request.vendorSessionId ?? null,
+          accountEmail: linkedEmail,
           maxInflight: request.maxInflight ?? null,
           networkPoolId,
           bypassProxy,
@@ -790,6 +799,12 @@ export class DrizzleProviderCatalogStore implements ProviderCatalogStore {
     patch: UpdateProviderAccountRequest,
   ): Promise<ProviderAccountResponse | undefined> {
     const set: Partial<typeof providerAccounts.$inferInsert> = {};
+    if (patch.isPrimary !== undefined) {
+      if (providerId !== "xingchi" || typeof patch.isPrimary !== "boolean") {
+        throw new ConsoleDomainError("invalid_request", 400, "isPrimary must be a boolean for a Xingchi account");
+      }
+      set.isPrimary = patch.isPrimary;
+    }
     if (patch.label !== undefined) set.label = patch.label;
     if (patch.systemPrompt !== undefined) set.systemPrompt = patch.systemPrompt;
     if (patch.secret !== undefined) {
@@ -889,8 +904,10 @@ export class DrizzleProviderCatalogStore implements ProviderCatalogStore {
       tenantId: row.tenantId,
       label: row.label,
       accountEmail: row.accountEmail ?? null,
+      vendorSessionId: row.vendorSessionId ?? null,
       credentialKind: row.credentialKind,
       status: row.status,
+      isPrimary: row.isPrimary,
       maxInflight: row.maxInflight,
       networkPoolId: row.networkPoolId,
       bypassProxy: row.bypassProxy,

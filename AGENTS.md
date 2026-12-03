@@ -178,35 +178,9 @@ Rules the tooling enforces:
 Do not hand-run `npm publish` + `gh release create`. Do not deploy the launcher
 or install/update plumbing to the server.
 
-### 5a.1 Server runtime dependencies outside the repo
+### 5b. Frozen surfaces (do not change)
 
-The xingchi password login drives a real browser on the host. Two binaries are
-package-managed, not bundled: a Chrome build and `xvfb`. Turnstile answers
-"Success" only on a virtual display, so a Linux host without `Xvfb` logs in
-headless and fails at the `turnstile` step.
-
-Two deployment traps, both measured on the VPS 2026-12-01:
-
-- Ubuntu's `chromium` is a **snap**, and `snap-confine` cannot start under the
-  unit's `NoNewPrivileges=true` ("required permitted capability
-  cap_dac_override not found"), so every login died at the `launch` step with
-  exit code 1. Install Google Chrome from its `.deb` (`/usr/bin/google-chrome`);
-  the candidate list prefers it.
-- Chrome's crash handler needs a writable `HOME`. `ProtectHome=read-only`
-  leaves the login user's home read-only, so Chrome starts and then never
-  exposes a debugging target. The unit therefore carries a drop-in:
-  `Environment=HOME=/var/lib/lianrouter-browser` with that path in
-  `ReadWritePaths`.
-
-Verify both survive a rebuild before deploying:
-
-```bash
-command -v Xvfb && command -v google-chrome
-systemctl show lianrouter -p Environment | grep HOME
-```
-
-`apt install xvfb` plus the Chrome `.deb` restores them. Do not install them
-ad-hoc into a temp directory: the next deploy will not find them there.
+- The public landing page (`dashboard/src/apps/landing`) and the console login page (`dashboard/src/routes/Login.tsx`) are frozen surfaces: restore, never redesign.
 
 ## 6. Mandatory clean-cutover rule: no aliases for new features
 

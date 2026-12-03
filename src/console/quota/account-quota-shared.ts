@@ -1,4 +1,6 @@
+import type { XingchiKeyCreationDependencies } from "./xingchi-key-creation";
 import type { ConsoleAccessResolver } from "../auth/access";
+import type { XingchiAccessTokenStore } from "../../providers/integrations/xingchi/xingchi-vendor-session-store";
 import type { AuditRecorder } from "../auth/service";
 import { markClineApiKeyCredential } from "../../providers/integrations/cline/cline-quota";
 import type { QuotaRefreshDeps } from "./quota-refresh";
@@ -11,10 +13,13 @@ import type { QuotaRefreshDeps } from "./quota-refresh";
 export interface AccountQuotaRoutesDeps extends QuotaRefreshDeps {
   readonly accessResolver: ConsoleAccessResolver;
   readonly snapshotInvalidator?: { invalidate(): Promise<number> };
-  /** Records privileged account mutations (e.g. hard deletion) to `admin_audit_log`. */
+  /** Records privileged account mutations to `admin_audit_log`. */
   readonly auditRecorder?: AuditRecorder | undefined;
+  readonly resolvePeerAddress?: (request: Request) => string | null;
+  readonly xingchiKeyCreation?: XingchiKeyCreationDependencies;
+  readonly xingchiVendorSessions?: XingchiAccessTokenStore;
+  readonly xingchiRedeemFetcher?: typeof fetch;
 }
-
 export const ACCOUNT_STATUSES = ["active", "degraded", "cooldown", "disabled"] as const;
 export type AccountStatus = (typeof ACCOUNT_STATUSES)[number];
 

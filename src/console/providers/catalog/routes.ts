@@ -109,6 +109,7 @@ const updateAccountBody = t.Object({
   label: t.Optional(t.String()),
   secret: t.Optional(t.String()),
   status: t.Optional(literalUnion(ACCOUNT_STATUSES)),
+  isPrimary: t.Optional(t.Boolean()),
   maxInflight: accountMaxInflightBody,
   networkPoolId: t.Optional(t.Nullable(t.String())),
   bypassProxy: t.Optional(t.Boolean()),

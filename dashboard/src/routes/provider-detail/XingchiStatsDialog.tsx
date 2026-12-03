@@ -139,6 +139,9 @@ function DedicatedPanel({ quota }: { readonly quota: XingchiDedicatedQuota }): R
           {formatAmount(quota.available)}
         </span>
       </Inline>
+      <p style={{ margin: 0, fontSize: "11.5px", color: "var(--text-secondary)" }}>
+        Vendor-reported quota; separate from the main balance and total recharged.
+      </p>
       <p style={{ margin: 0, fontSize: "11.5px", color: "var(--text-tertiary)" }}>
         Resets every Monday at 00:00 Beijing time. Next reset: {formatBeijing(quota.nextResetAt, true)} (Beijing time)
       </p>
@@ -221,12 +224,15 @@ function WheelPanel({ wheel }: { readonly wheel: XingchiWheel }): ReactNode {
 }
 
 /** The three panels; pure so a static render can assert the wording. */
-export function XingchiStatsPanels({ stats }: { readonly stats: XingchiAccountStats }): ReactNode {
+export function XingchiStatsPanels({ stats, dedicatedOnly = false }: {
+  readonly stats: XingchiAccountStats;
+  readonly dedicatedOnly?: boolean;
+}): ReactNode {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "10px", padding: "2px 0" }}>
       <DedicatedPanel quota={stats.dedicatedQuota} />
-      <RebatePanel rebates={stats.rebates} />
-      <WheelPanel wheel={stats.wheel} />
+      {!dedicatedOnly ? <RebatePanel rebates={stats.rebates} /> : null}
+      {!dedicatedOnly ? <WheelPanel wheel={stats.wheel} /> : null}
     </div>
   );
 }
@@ -243,12 +249,14 @@ export function XingchiStatsDialog({
   auth,
   label,
   onClose,
+  dedicatedOnly = false,
 }: {
   readonly open: boolean;
   readonly email: string | null;
   readonly auth: XingchiAccountAuth;
   readonly label: string;
   readonly onClose: () => void;
+  readonly dedicatedOnly?: boolean;
 }): ReactNode {
   const sessionLinked = auth === "session" && email !== null;
   const stats = useXingchiAccountStats(open && sessionLinked ? email : null);
@@ -321,7 +329,7 @@ export function XingchiStatsDialog({
             : getErrorMessage(error, "The vendor statistics could not be read.")}
         </p>
       ) : null}
-      {sessionLinked && stats.data !== undefined ? <XingchiStatsPanels stats={stats.data} /> : null}
+      {sessionLinked && stats.data !== undefined ? <XingchiStatsPanels stats={stats.data} dedicatedOnly={dedicatedOnly} /> : null}
     </Dialog>
   );
 }

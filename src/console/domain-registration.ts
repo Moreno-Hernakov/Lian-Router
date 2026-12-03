@@ -1,3 +1,5 @@
+import { DrizzleXingchiVendorSessionStore } from "../providers/integrations/xingchi/xingchi-vendor-session-store";
+import { findLocalBrowser } from "../providers/integrations/xingchi/xingchi-browser-login";
 import { Elysia } from "elysia";
 import { createCliToolsRoutes } from "./cli-tools/routes";
 import { createAccountQuotaRoutes } from "./quota/account-quota";
@@ -105,6 +107,7 @@ export interface ConsoleDomainContext {
   readonly loadConsoleUser: (request: Request) => Promise<{ readonly passwordHash: string } | null>;
   /** Password verification against the console user's stored hash. */
   readonly credentialService: Pick<ConsoleCredentialService, "verifyPassword">;
+  readonly resolvePeerAddress?: (request: Request) => string | null;
 }
 
 
@@ -309,6 +312,18 @@ export function registerConsoleDomains(
     snapshotInvalidator: ctx.routeSnapshotService,
     providerRegistry: ctx.providerRegistry,
     resolveCredential,
+    resolvePeerAddress: ctx.resolvePeerAddress ?? (() => null),
+    xingchiVendorSessions: new DrizzleXingchiVendorSessionStore(ctx.db),
+    xingchiKeyCreation: {
+      vendorSessions: new DrizzleXingchiVendorSessionStore(ctx.db),
+      accessResolver: ctx.accessResolver,
+      resolvePeerAddress: ctx.resolvePeerAddress ?? (() => null),
+      browserAvailable: findLocalBrowser() !== null,
+      providerAccounts: providerCatalogStore,
+      providerCatalog: providerCatalogStore,
+      auditRecorder: ctx.auditRecorder,
+      snapshotInvalidator: ctx.routeSnapshotService,
+    },
   }));
   console.use(createOAuthLoginRoutes({ providerRegistry: ctx.providerRegistry, oauthFlowStore: new OAuthFlowStore(ctx.redis), accountStore: new DrizzleOAuthAccountStore(ctx.db), accessResolver: ctx.accessResolver, snapshotInvalidator: ctx.routeSnapshotService }));
 }

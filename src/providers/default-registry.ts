@@ -1,12 +1,15 @@
 import { GENERIC_API_KEY_SPECS } from "./integrations/configured-openai-providers";
 import { createApiKeyAdapter } from "./integrations/configured-provider";
-import { ProviderRegistry, toRegistration, type ProviderAuthentication, type ProviderModule } from "./provider-registry";
+import { ProviderRegistry, parseProviderId, toRegistration, type ProviderAuthentication, type ProviderModule } from "./provider-registry";
 import type { OAuthLoginClient } from "./authentication/oauth-flow-store";
 import type { OAuthTokenRefresher } from "./authentication/oauth-refresh-service";
 import { BUNDLED_PROVIDER_METADATA, PROVIDER_COMPATIBILITY_PROFILES, providerRequiresAccount, providerUpstreamHost, providerDefaultWireFamily, type BundledProviderId } from "./provider-metadata";
 import type { QuotaFetcher } from "./quota/quota-support";
 import { modelsDevCatalog } from "./discovery/models-dev-catalog";
 import type { ProviderModelDiscovery } from "./discovery/discovery-types";
+import { fetchOpenAICompatibleModels } from "./discovery/openai-model-discovery";
+import { XINGCHI_API_BASE_URL } from "./integrations/xingchi/xingchi-onboarding-config";
+import { ompIdentityHeaders } from "./operations/custom-cli-headers";
 
 /**
  * Builds a lazy OAuth authentication loader from a dynamic module import and the
@@ -87,6 +90,27 @@ function openAIModelDiscovery(
  * catalog load evaluates the same module the adapter uses; the dynamic import
  * still keeps that evaluation off the startup path.
  */
+async function xingchiModelDiscovery(): Promise<ProviderModelDiscovery> {
+  return async ({ baseUrl, credential, fetcher }) => {
+    const normalizedBase = baseUrl.replace(/\/+$/, "");
+    if (normalizedBase !== XINGCHI_API_BASE_URL) return null;
+    const discovered = await fetchOpenAICompatibleModels({
+      baseUrl: normalizedBase,
+      providerId: "xingchi",
+      // Xingchi publishes no Astra limits/capabilities in its public catalog.
+      // Keep absent fields unknown rather than borrowing another reseller's facts.
+      metadataFallback: (modelId) => modelId === "gpt-6-astra" ? "none" : "catalog",
+      headers: { authorization: `Bearer ${credential}` },
+      ...(fetcher ? { fetcher } : {}),
+    });
+    return discovered?.map((model) =>
+      /^claude(?:-|\.)/i.test(model.modelId)
+        ? { ...model, wireFamily: "messages", endpointPath: "/v1/messages" }
+        : model,
+    ) ?? null;
+  };
+}
+
 export const PROVIDER_CAPABILITIES = {
   openai: {
     endpointPathsByWireFamily: { chat: "/v1/chat/completions", responses: "/v1/responses", embeddings: "/v1/embeddings" },
@@ -831,5 +855,31 @@ export function createDefaultProviderRegistry(): ProviderRegistry {
   for (const provider of BUNDLED_PROVIDER_MODULES) {
     registry.register(toRegistration(provider));
   }
+  registry.register({
+    provider_id: parseProviderId("xingchi"),
+    upstream_host: { hostname: "api.xingchiapi.com", port: 443 },
+    load: async () => createApiKeyAdapter({
+      provider_id: parseProviderId("xingchi"),
+      base_url: new URL(XINGCHI_API_BASE_URL).origin,
+      endpoint_paths_by_wire_family: {
+        chat: "/v1/chat/completions",
+        responses: "/v1/responses",
+        messages: "/v1/messages",
+      },
+      supported_wire_families: ["chat", "responses", "messages"],
+      // The vendor gates on client identity and answers `403 Unsupported
+      // client` to a request that presents only `content-type` + `authorization`
+      // — the shape a probe, or any fresh install with an empty compatibility
+      // profile, used to send. `omp` is in the accepted client list and is the
+      // face the live deployment presents, so it is stamped here rather than
+      // depending on an operator-populated row: a fresh install must not
+      // regress into the bare-SDK shape. A BYOK registration for this id (a row
+      // with `base_url` set) replaces this one and carries its own identity.
+      buildExtraHeaders: ompIdentityHeaders(),
+    }),
+    loadModelDiscovery: xingchiModelDiscovery,
+    modelDiscoveryRequiresCredential: true,
+    modelDiscoveryMode: "merge",
+  });
   return registry;
 }
