@@ -1,6 +1,6 @@
 // Routing snapshot: builds the RouteSnapshot from the persisted model catalog.
 
-import { asc, eq, ne } from "drizzle-orm";
+import { asc, eq } from "drizzle-orm";
 import type { LianRouterDatabase } from "../../persistence/postgres";
 import {
   models,
@@ -13,6 +13,7 @@ import {
   providers,
   tenantDisabledModels,
   cliToolMappings,
+  xingchiVendorSessions,
 } from "../../persistence/schema";
 import "../../providers/integrations/claude-code/claude-oauth";
 import "../../providers/integrations/codex/codex-oauth";
@@ -26,7 +27,7 @@ import {
   type SnapshotBuilder,
 } from "./route-model";
 import { DEFAULT_PROXY_BYPASS_PROVIDER_IDS } from "../../providers/provider-registry";
-import { accountServesModel } from "../../providers/discovery/account-catalog";
+import { parseAccountModelCatalog } from "../../providers/discovery/account-catalog";
 import type { WireFamily } from "../canonical-model";
 
 const CLAUDE_MODEL_FAMILIES = new Set(["opus", "sonnet", "haiku", "fable", "mythos"]);
@@ -218,6 +219,9 @@ const ACCOUNT_COLUMNS = {
   label: providerAccounts.label,
   status: providerAccounts.status,
   isPrimary: providerAccounts.isPrimary,
+  vendorSessionId: providerAccounts.vendorSessionId,
+  vendorKeyId: providerAccounts.vendorKeyId,
+  vendorGroupId: providerAccounts.vendorGroupId,
   maxInflight: providerAccounts.maxInflight,
   networkPoolId: providerAccounts.networkPoolId,
   bypassProxy: providerAccounts.bypassProxy,
@@ -291,14 +295,13 @@ class RouteCatalogRepository {
   constructor(private readonly db: LianRouterDatabase) {}
 
   async loadRouteCatalogSnapshot(tenantId?: string): Promise<RouteCatalogSnapshotResult> {
-    const [providerRows, modelRows, accountRows, aliasRows, comboRows, routingRows, poolRows, disabledModelRows, cliMappingRows, poolSettingRows] =
+    const [providerRows, modelRows, accountRows, aliasRows, comboRows, routingRows, poolRows, disabledModelRows, cliMappingRows, poolSettingRows, vendorSessionRows] =
       await Promise.all([
         this.db.select(PROVIDER_COLUMNS).from(providers).where(eq(providers.enabled, true)),
         this.db.select(MODEL_COLUMNS).from(models),
         this.db
           .select(ACCOUNT_COLUMNS)
           .from(providerAccounts)
-          .where(ne(providerAccounts.status, "disabled"))
           .orderBy(asc(providerAccounts.status), asc(providerAccounts.createdAt), asc(providerAccounts.id)),
         this.db.select(ALIAS_COLUMNS).from(modelAliases),
         this.db.select(COMBO_COLUMNS).from(modelCombos),
@@ -307,8 +310,14 @@ class RouteCatalogRepository {
         this.db.select(DISABLED_MODEL_COLUMNS).from(tenantDisabledModels),
         this.db.select(CLI_MAPPING_COLUMNS).from(cliToolMappings),
         this.db.select(POOL_SETTING_COLUMNS).from(poolRoutingSettings),
+        this.db.select({ id: xingchiVendorSessions.id, tenantId: xingchiVendorSessions.tenantId }).from(xingchiVendorSessions),
       ]);
     const mergedModelRows = mergeModelCatalog(modelRows);
+    const vendorSessionTenants = new Map(vendorSessionRows.map(session => [session.id, session.tenantId]));
+    const accountModelIds = new Map(accountRows.map(account => [
+      account.id,
+      new Set(parseAccountModelCatalog(account.modelCatalog).map(entry => entry.modelId)),
+    ]));
 
     // Compile tenant-scoped disables into a lookup keyed by the same
     // composite identity the `models` table uses. A disabled key suppresses
@@ -483,28 +492,24 @@ class RouteCatalogRepository {
       return pool;
     }
 
-    // Group usable accounts per provider (not per provider-tenant). Built-in
-    // providers are `tenant_id IS NULL` but their accounts are per-tenant, so
-    // grouping by `providerTenantId` would make every global model look
-    // disabled. Instead keep all accounts for a provider together and fan out
-    // candidates per account tenant below — e.g. `opencodeze/muse-spark`
-    // hits with `model: "opencodeze/muse-spark"` must resolve to the tenant's
-    // own account even though the provider row is global.
+    // Keep disabled accounts as restricted-policy evidence only. Unrestricted
+    // candidates and zero-usable-account placeholders retain their old shape.
+    // Built-in providers are global while their accounts may be tenant-owned.
     const accountsByProvider = new Map<string, typeof accountRows>();
     for (const account of accountRows) {
-      if (account.status === "disabled") continue;
       const list = accountsByProvider.get(account.providerId) ?? [];
       list.push(account);
       accountsByProvider.set(account.providerId, list);
     }
 
     const candidates: RouteCandidateWithHealth[] = [];
+    const unavailableCandidates: RouteCandidateWithHealth[] = [];
     for (const model of mergedModelRows) {
       const providerTenantId = providerTenantById.get(model.providerId);
       if (providerTenantId === undefined) continue;
       const accounts = accountsByProvider.get(model.providerId) ?? [];
       const capabilityProfile = buildCapabilityProfile(model);
-      if (accounts.length === 0) {
+      if (!accounts.some(account => account.status !== "disabled")) {
         const providerRequiresAccount = requiresAccountById.get(model.providerId) ?? true;
         if (!providerRequiresAccount) {
           // Public models inherit active pools for each tenant that has active pools
@@ -586,7 +591,6 @@ class RouteCatalogRepository {
             candidates.push(candidate);
           }
         }
-        continue;
       }
       for (const account of accounts) {
         // Per-account model gate: a vendor key can belong to a group that
@@ -594,7 +598,8 @@ class RouteCatalogRepository {
         // another group with a 404. An empty catalog means "never synced" and
         // stays eligible, so accounts that predate per-key discovery keep the
         // provider-wide behavior.
-        if (!accountServesModel(account.modelCatalog, model.modelId)) continue;
+        const knownModels = accountModelIds.get(account.id)!;
+        if (knownModels.size > 0 && !knownModels.has(model.modelId)) continue;
         const rowTenantId = account.tenantId ?? providerTenantId;
         if (
           rowTenantId !== null &&
@@ -631,6 +636,12 @@ class RouteCatalogRepository {
           capability_profile: capabilityProfile,
           tenant_id: rowTenantId,
           provider_account_id: account.id,
+          vendor_session_id: account.vendorSessionId,
+          vendor_key_id: account.vendorKeyId,
+          vendor_group_id: account.vendorGroupId,
+          vendor_session_valid: account.vendorSessionId != null && account.tenantId != null &&
+            vendorSessionTenants.get(account.vendorSessionId) === account.tenantId,
+          account_model_known: knownModels.has(model.modelId),
           is_primary: account.isPrimary,
           ...(account.label ? { provider_account_label: account.label } : {}),
           // Per-account concurrency ceiling: account value wins, else the
@@ -700,8 +711,10 @@ class RouteCatalogRepository {
               ? modelDeadline
               : Math.max(candidate.cooldown_until, modelDeadline);
         }
+        // Disabled is terminal even when stale model cooldown metadata remains.
+        if (account.status === "disabled") candidate.health_status = "disabled";
         if (tenantId === undefined || candidate.tenant_id === null || candidate.tenant_id === tenantId) {
-          candidates.push(candidate);
+          (account.status === "disabled" ? unavailableCandidates : candidates).push(candidate);
         }
       }
     }
@@ -736,6 +749,7 @@ class RouteCatalogRepository {
 
     return {
       candidates,
+      ...(unavailableCandidates.length > 0 ? { unavailable_candidates: unavailableCandidates } : {}),
       aliases,
       cli_aliases: cliAliases,
       combos,

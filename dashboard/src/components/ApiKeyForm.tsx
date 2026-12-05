@@ -1,11 +1,19 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { Select } from "./ui/select";
-import { ModelPickerModal } from "./ModelPicker";
+import { ModelPickerModal, useAllModelsCatalog } from "./ModelPicker";
 import { useNetworkPools } from "../lib/hooks/network";
 import { networkPoolLabel } from "../lib/network-pool-label";
 import { TENANT_KEY_SCOPES, type ApiKeyResponse, type NetworkPoolResponse, type TenantScope } from "../lib/contracts";
+import { useApiKeyAccountOptions, useRefreshApiKeyAccountOptions } from "../lib/hooks/api-keys";
+import { useProviders } from "../lib/hooks/providers";
+import { providerDisplayName } from "../lib/provider-names";
+import { ApiKeyAccountPicker } from "./ApiKeyAccountPicker";
+import { accountSelectionErrors, retainSelectedAccountOptions } from "./api-key-account-policy";
+import type { ApiErrorShape } from "../lib/api";
+import type { FlatModelCatalogEntry } from "../lib/contracts";
+import "./ApiKeyForm.css";
 
 /**
  * What each assignable scope actually permits, as a tooltip on the checkbox.
@@ -53,9 +61,7 @@ function tokenInputValue(value: number | null | undefined): string {
   if (value === null || value === undefined) return "";
   const preset = TOKEN_BUDGET_PRESETS.find((entry) => entry.amount === value);
   if (preset) return preset.label;
-  if (value >= 1_000_000_000) return `${(value / 1_000_000_000).toFixed(1).replace(/\.0$/, "")}B`;
-  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
-  if (value >= 1_000) return `${(value / 1_000).toFixed(1).replace(/\.0$/, "")}K`;
+  // Keep the stored integer exact: a notes-only edit must not round a quota.
   return String(value);
 }
 function parseLimit(value: string): number | undefined {
@@ -86,6 +92,7 @@ function TokenBudgetField({
     <div>
       <Input
         label={label}
+        id={`token-budget-${label.toLowerCase().replaceAll(" ", "-")}`}
         value={value}
         onChange={(e) => onChange(e.target.value)}
         placeholder="e.g. 1M, 500K"
@@ -144,6 +151,8 @@ export interface KeyFormInput {
   modelAllowlist: string[];
   providerAllowlist: string[];
   scopes: string[];
+  providerAccountAllowlist?: string[] | null;
+  primaryVendorSessionId?: string | null;
   /**
    * Egress binding. `null` clears it, `undefined` leaves it unchanged, and a
    * pool id narrows this key's traffic to that pool.
@@ -162,8 +171,11 @@ interface KeyFormProps {
   mode: "create" | "edit";
   record: ApiKeyResponse | null;
   busy: boolean;
-  onDone: (input: KeyFormInput) => void;
+  onDone: (input: KeyFormInput) => void | Promise<void>;
   onClose: () => void;
+  formId?: string;
+  hideActions?: boolean;
+  onValidityChange?: (valid: boolean) => void;
 }
 export function keyCredentialFields(
   keyMode: ApiKeyResponse["keyMode"],
@@ -180,532 +192,199 @@ export function keyCredentialFields(
 export function oneTimeSecretForMode(keyMode: ApiKeyResponse["keyMode"], secret: string | undefined): string | null {
   return keyMode === "personal" ? secret ?? null : null;
 }
-export function ApiKeyForm({ mode, record, busy, onDone, onClose }: KeyFormProps): ReactNode {
+/** Read/display scope only: never changes the saved provider or model permissions. */
+export function accountRosterScope(providers: readonly string[], models: readonly string[], catalog: readonly Pick<FlatModelCatalogEntry, "qualified" | "kind" | "providerId">[]): { providerIds: readonly string[]; blocked: boolean } {
+  if (models.length === 0) return { providerIds: providers, blocked: false };
+  const owners = new Set<string>();
+  for (const model of models) {
+    const matches = catalog.filter(entry => entry.qualified === model);
+    const modelOwners = new Set(matches.filter(entry => entry.kind === "model").map(entry => entry.providerId));
+    if (matches.length === 0 || matches.some(entry => entry.kind !== "model") || modelOwners.size !== 1) {
+      return { providerIds: providers, blocked: providers.length === 0 };
+    }
+    owners.add([...modelOwners][0]!);
+  }
+  const providerIds = providers.length > 0 ? providers.filter(provider => owners.has(provider)) : [...owners];
+  return { providerIds, blocked: providerIds.length === 0 };
+}
+export function ApiKeyForm({ mode, record, busy, onDone, onClose, formId = "api-key-form", hideActions = false, onValidityChange }: KeyFormProps): ReactNode {
   const [label, setLabel] = useState(record?.label ?? "");
   const [prefix, setPrefix] = useState(record?.keyPrefix ?? "");
   const [customKey, setCustomKey] = useState("");
   const [rpm, setRpm] = useState(record?.requestsPerMinute?.toString() ?? "");
-  const [daily, setDaily] = useState(
-    tokenInputValue(
-      (record as unknown as { dailyTokenLimit?: number | null })?.dailyTokenLimit ?? null,
-    ),
-  );
-  const [monthly, setMonthly] = useState(
-    tokenInputValue(
-      (record as unknown as { monthlyTokenLimit?: number | null })?.monthlyTokenLimit ?? null,
-    ),
-  );
-  const [lifetime, setLifetime] = useState(
-    tokenInputValue(
-      (record as unknown as { lifetimeTokenBudget?: number | null })?.lifetimeTokenBudget ?? null,
-    ),
-  );
-  const [budgetMode, setBudgetMode] = useState<TokenBudgetMode>(
-    (record as unknown as { lifetimeTokenBudget?: number | null })?.lifetimeTokenBudget != null
-      ? "one-time"
-      : "recurring",
-  );
   const [concurrent, setConcurrent] = useState(record?.maxConcurrentRequests?.toString() ?? "");
-  const [scopes, setScopes] = useState<string[]>(() => {
-    const s = (record as unknown as { scopes?: string[] })?.scopes;
-    return s && s.length ? [...s] : ["routing:invoke"];
-  });
-  const [models, setModels] = useState<string[]>(() => {
-    const m = (record as unknown as { modelAllowlist?: string[] | null })?.modelAllowlist;
-    return m ? [...m] : [];
-  });
-  const [providerAllowlist, setProviderAllowlist] = useState(() => {
-    const p = (record as unknown as { providerAllowlist?: string[] | null })?.providerAllowlist;
-    return p ? p.join(", ") : "";
-  });
+  const [daily, setDaily] = useState(tokenInputValue(record?.dailyTokenLimit));
+  const [monthly, setMonthly] = useState(tokenInputValue(record?.monthlyTokenLimit));
+  const [lifetime, setLifetime] = useState(tokenInputValue(record?.lifetimeTokenBudget));
+  const [budgetMode, setBudgetMode] = useState<TokenBudgetMode>(record?.lifetimeTokenBudget != null ? "one-time" : "recurring");
+  const [scopes, setScopes] = useState<string[]>(() => record ? [...record.scopes] : ["routing:invoke"]);
+  const [models, setModels] = useState<string[]>(() => [...record?.modelAllowlist ?? []]);
+  const [providers, setProviders] = useState<string[]>(() => [...record?.providerAllowlist ?? []]);
   const [pickerOpen, setPickerOpen] = useState(false);
-  const [notesTitle, setNotesTitle] = useState(() => {
-    const t = (record as unknown as { notesTitle?: string | null })?.notesTitle;
-    return t ?? "";
-  });
-  const [notesSubtitle, setNotesSubtitle] = useState(() => {
-    const s = (record as unknown as { notesSubtitle?: string | null })?.notesSubtitle;
-    return s ?? "";
-  });
-  const [notesBody, setNotesBody] = useState(() => {
-    const b = (record as unknown as { notesBody?: string | null })?.notesBody;
-    return b ?? "";
-  });
-  const [keyMode, setKeyMode] = useState<ApiKeyResponse["keyMode"]>(
-    record?.keyMode ?? "personal",
-  );
-  // `DEFAULT_EGRESS` is a sentinel rather than the empty string: Radix's
-  // `Select.Value` renders the placeholder for `""`, so a key on default
-  // routing would read "Select…" instead of its actual choice. Pool ids are
-  // uuids, so the sentinel cannot collide with one.
-  const [networkPoolId, setNetworkPoolId] = useState<string>(
-    record?.networkPoolId ?? DEFAULT_EGRESS,
-  );
+  const [notesTitle, setNotesTitle] = useState(record?.notesTitle ?? "");
+  const [notesSubtitle, setNotesSubtitle] = useState(record?.notesSubtitle ?? "");
+  const [notesBody, setNotesBody] = useState(record?.notesBody ?? "");
+  const [keyMode, setKeyMode] = useState<ApiKeyResponse["keyMode"]>(record?.keyMode ?? "personal");
+  const [networkPoolId, setNetworkPoolId] = useState(record?.networkPoolId ?? DEFAULT_EGRESS);
+  const [restricted, setRestricted] = useState(record?.providerAccountAllowlist != null);
+  const [selected, setSelected] = useState<string[]>(() => [...record?.providerAccountAllowlist ?? []]);
+  const [primary, setPrimary] = useState<string | null>(record?.primaryVendorSessionId ?? null);
+  const [policyDirty, setPolicyDirty] = useState(false);
+  const [incompleteAccounts, setIncompleteAccounts] = useState(0);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [refreshNotice, setRefreshNotice] = useState<string | null>(null);
+  const [refreshingSession, setRefreshingSession] = useState<string | null>(null);
+  const modelsCatalog = useAllModelsCatalog(keyMode === "share" && models.length > 0);
+  const rosterScope = accountRosterScope(providers, models, modelsCatalog.items);
+  const rosterBlocked = rosterScope.blocked || (models.length > 0 && modelsCatalog.isLoading);
+  const accountQuery = useApiKeyAccountOptions(record?.id, keyMode === "share" && !rosterBlocked, rosterScope.providerIds);
+  const providersQuery = useProviders();
+  const refreshAccounts = useRefreshApiKeyAccountOptions();
   const poolsQuery = useNetworkPools();
-  const activePools = (poolsQuery.data ?? []).filter((pool) => pool.status === "active");
-  const poolsUnavailable = !poolsQuery.isPending && activePools.length === 0;
-  const egressOptions = [
-    { value: DEFAULT_EGRESS, label: "Default (provider routing)" },
-    ...activePools.map((pool) => ({ value: pool.id, label: networkPoolLabel(pool) })),
-  ];
-  const isOneTime = budgetMode === "one-time";
-  const toggleScope = (scope: string) =>
-    setScopes((cur) => (cur.includes(scope) ? cur.filter((s) => s !== scope) : [...cur, scope]));
-  const submit = () => {
-    const providers = providerAllowlist
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean);
-    onDone({
-      label: label.trim(),
-      ...keyCredentialFields(keyMode, customKey, prefix),
-      scopes,
-      modelAllowlist: models,
-      providerAllowlist: providers,
-      // On create, "default" is simply no binding. On edit it is an explicit
-      // `null`, because that is what detaches a binding the key already has —
-      // sending `undefined` would leave the old pool in place while the
-      // operator watches the picker say "Default".
-      networkPoolId:
-        networkPoolId === DEFAULT_EGRESS ? (mode === "create" ? undefined : null) : networkPoolId,
-      requestsPerMinute: parseLimitOrNull(rpm),
-      maxConcurrentRequests: parseLimitOrNull(concurrent),
-      dailyTokenLimit: isOneTime ? null : (parseTokenLimit(daily) ?? null),
-      monthlyTokenLimit: isOneTime ? null : (parseTokenLimit(monthly) ?? null),
-      lifetimeTokenBudget: isOneTime ? (parseTokenLimit(lifetime) ?? null) : null,
-      notesTitle: notesTitle.trim(),
-      notesSubtitle: notesSubtitle.trim(),
-      notesBody: notesBody.trim(),
-    });
+  const accounts = retainSelectedAccountOptions(rosterBlocked ? [] : accountQuery.data?.accounts ?? [], selected);
+  const vendorAccounts = rosterBlocked ? [] : accountQuery.data?.vendorAccounts ?? [];
+  const providerOptions = new Map((providersQuery.data ?? []).map(provider => [provider.providerId, providerDisplayName(provider.providerId, provider.label)]));
+  for (const providerId of [...providers, ...accounts.map(account => account.providerId)]) {
+    if (providerId !== "unknown" && !providerOptions.has(providerId)) providerOptions.set(providerId, providerDisplayName(providerId));
+  }
+  const changeProviders = (next: string[]) => {
+    setProviders(next);
+    if (next.length === 0) return;
+    const excluded = new Set(accounts.filter(account => account.providerId !== "unknown" && !next.includes(account.providerId)).map(account => account.id));
+    if (selected.some(id => excluded.has(id))) {
+      setSelected(current => current.filter(id => !excluded.has(id)));
+      setPolicyDirty(true);
+    }
+    if (!next.includes("xingchi") && primary !== null) {
+      setPrimary(null);
+      setPolicyDirty(true);
+    }
   };
-  return (
-    <div className="modal-form-layout" style={{ paddingBottom: "4px" }}>
-      <section className="modal-form-section-wide" style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-        <h3 style={{ fontSize: "13px", fontWeight: 700, color: "var(--text-primary)" }}>Credential mode</h3>
-        <div role="group" aria-label="Credential mode" style={{ display: "flex", gap: "8px" }}>
-          {(["personal", "share"] as const).map((modeOption) => (
-            <button key={modeOption} type="button" aria-pressed={keyMode === modeOption}
-              disabled={busy} onClick={() => setKeyMode(modeOption)}
-              style={{ border: "1px solid var(--inner-border)", borderRadius: "8px", padding: "8px 12px",
-                color: keyMode === modeOption ? "var(--accent)" : "var(--text-secondary)",
-                background: keyMode === modeOption ? "var(--accent-soft)" : "var(--surface-2)", cursor: "pointer" }}>
-              {modeOption === "personal" ? "Personal" : "Share template"}
-            </button>
-          ))}
-        </div>
-        <p style={{ fontSize: "11px", color: "var(--text-tertiary)" }}>
-          {keyMode === "share"
-            ? "A share template does not authenticate requests. Recipients generate their own child key from its public enrollment page."
-            : record?.keyMode === "share"
-              ? "Converting this template to a personal key revokes all child keys and enrollment links. A new personal secret will be shown once."
-              : "A personal key authenticates requests directly; its secret is shown once when created or rotated."}
-        </p>
-      </section>
-      {mode === "create" && (
-        <section className="modal-form-section-wide" style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
-          <div>
-            <h3 style={{ fontSize: "13px", fontWeight: 700, color: "var(--text-primary)" }}>Identity</h3>
-            <p style={{ marginTop: "2px", fontSize: "11px", color: "var(--text-tertiary)" }}>
-              Give this credential a recognizable name.
-            </p>
-          </div>
-          <div style={{ display: "grid", gap: "12px", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))" }}>
-            <Input label="Name" value={label} onChange={(e) => setLabel(e.target.value)}
-              placeholder="ci-key…" disabled={busy} autoFocus />
-            <Input label="Key prefix" value={prefix} onChange={(e) => setPrefix(e.target.value)}
-              placeholder="rk_ (default)…" disabled={busy || customKey.trim().length > 0} />
-          </div>
-          {keyMode === "personal" && (
-            <Input label="Custom API key value (optional)" value={customKey}
-              onChange={(e) => setCustomKey(e.target.value)} placeholder="Leave blank to generate…" disabled={busy} />
-          )}
-        </section>
-      )}
-      {mode === "edit" && (
-        <section className="modal-form-section" style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
-          <div>
-            <h3 style={{ fontSize: "13px", fontWeight: 700, color: "var(--text-primary)" }}>
-              Identity
-            </h3>
-            <p style={{ marginTop: "2px", fontSize: "11px", color: "var(--text-tertiary)" }}>
-              Update the label for this credential.
-            </p>
-          </div>
-          <div
-            style={{
-              display: "grid",
-              gap: "12px",
-              gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))",
-            }}
-          >
-            <Input
-              label="Name"
-              value={label}
-              onChange={(e) => setLabel(e.target.value)}
-              placeholder="ci-key…"
-              disabled={busy}
-              autoFocus
-            />
-          </div>
-        </section>
-      )}
-      <section className="modal-form-section" style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
-        <div>
-          <h3 style={{ fontSize: "13px", fontWeight: 700, color: "var(--text-primary)" }}>
-            Limits
-          </h3>
-          <p style={{ marginTop: "2px", fontSize: "11px", color: "var(--text-tertiary)" }}>
-            Keep this credential predictable under load.
-          </p>
-        </div>
-        <div
-          style={{
-            display: "grid",
-            gap: "12px",
-            gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))",
-          }}
-        >
-          <Input
-            label="Requests per minute"
-            type="number"
-            min="0"
-            value={rpm}
-            onChange={(e) => setRpm(e.target.value)}
-            placeholder="Unlimited…"
-            disabled={busy}
-          />
-          <Input
-            label="Max concurrent requests"
-            type="number"
-            min="0"
-            value={concurrent}
-            onChange={(e) => setConcurrent(e.target.value)}
-            placeholder="Unlimited…"
-            disabled={busy}
-          />
-        </div>
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: "12px",
-            borderRadius: "12px",
-            border: "1px solid var(--inner-border)",
-            background: "var(--surface-2)",
-            padding: "10px 12px",
-          }}
-        >
-          <div>
-            <div style={{ fontSize: "12px", fontWeight: 700, color: "var(--text-primary)" }}>
-              Token budget
-            </div>
-            <p style={{ marginTop: "2px", fontSize: "10.5px", color: "var(--text-tertiary)" }}>
-              {isOneTime
-                ? "One-time cap; it does not reset."
-                : "Daily and monthly limits reset automatically."}
-            </p>
-          </div>
-          <div
-            style={{
-              display: "flex",
-              gap: "4px",
-              padding: "2px",
-              borderRadius: "8px",
-              background: "var(--surface-1)",
-              border: "1px solid var(--inner-border)",
-            }}
-          >
-            <button
-              type="button"
-              onClick={() => setBudgetMode("recurring")}
-              disabled={busy}
-              style={{
-                padding: "4px 10px",
-                borderRadius: "6px",
-                fontSize: "10.5px",
-                fontWeight: 600,
-                background: !isOneTime ? "var(--accent-soft)" : "transparent",
-                color: !isOneTime ? "var(--accent)" : "var(--text-tertiary)",
-                border: "none",
-                cursor: "pointer",
-              }}
-            >
-              Recurring
-            </button>
-            <button
-              type="button"
-              onClick={() => setBudgetMode("one-time")}
-              disabled={busy}
-              style={{
-                padding: "4px 10px",
-                borderRadius: "6px",
-                fontSize: "10.5px",
-                fontWeight: 600,
-                background: isOneTime ? "var(--accent-soft)" : "transparent",
-                color: isOneTime ? "var(--accent)" : "var(--text-tertiary)",
-                border: "none",
-                cursor: "pointer",
-              }}
-            >
-              One-time
-            </button>
-          </div>
-        </div>
-        {isOneTime ? (
-          <TokenBudgetField
-            label="One-time token limit"
-            value={lifetime}
-            onChange={setLifetime}
-            disabled={busy}
-          />
-        ) : (
-          <div
-            style={{
-              display: "grid",
-              gap: "12px",
-              gridTemplateColumns: "1fr 1fr",
-            }}
-          >
-            <TokenBudgetField
-              label="Daily token limit"
-              value={daily}
-              onChange={setDaily}
-              disabled={busy}
-            />
-            <TokenBudgetField
-              label="Monthly token limit"
-              value={monthly}
-              onChange={setMonthly}
-              disabled={busy}
-            />
-          </div>
-        )}
-      </section>
-      <section
-        className="modal-form-section"
-        style={{ display: "flex", flexDirection: "column", gap: "12px" }}
-      >
-        <div>
-          <h3 style={{ fontSize: "13px", fontWeight: 700, color: "var(--text-primary)" }}>
-            Proxy
-          </h3>
-          <p style={{ marginTop: "2px", fontSize: "11px", color: "var(--text-tertiary)" }}>
-            {keyMode === "share"
-              ? "Forces this template and every child key minted from it through one network pool."
-              : "Forces this key's requests through one network pool."}
-          </p>
-        </div>
-        {poolsUnavailable ? (
-          <>
-            <Select
-              id="api-key-egress"
-              label="Egress pool"
-              size="sm"
-              aria-label="Proxy pool for this key"
-              value={DEFAULT_EGRESS}
-              disabled
-              options={[{ value: DEFAULT_EGRESS, label: "Default (provider routing)" }]}
-              style={{ maxWidth: "320px" }}
-            />
-            <p style={{ fontSize: "10.5px", color: "var(--text-tertiary)" }}>
-              No active proxy pool exists in this tenant yet, so this key uses provider routing. Add
-              a pool under Proxy to pin a key's egress.
-            </p>
-          </>
-        ) : (
-          <>
-            <Select
-              id="api-key-egress"
-              label="Egress pool"
-              size="sm"
-              aria-label="Proxy pool for this key"
-              value={networkPoolId}
-              disabled={busy || poolsQuery.isPending}
-              onValueChange={setNetworkPoolId}
-              options={egressOptions}
-              style={{ maxWidth: "320px" }}
-            />
-            <p style={{ fontSize: "10.5px", color: "var(--text-tertiary)" }}>
-              {egressHint(networkPoolId, activePools)}
-            </p>
-          </>
-        )}
-      </section>
-      <section
-        className="modal-form-section"
-        style={{ display: "flex", flexDirection: "column", gap: "12px" }}
-      >
-        <div>
-          <h3 style={{ fontSize: "13px", fontWeight: 700, color: "var(--text-primary)" }}>
-            Share notes
-          </h3>
-          <p style={{ marginTop: "2px", fontSize: "11px", color: "var(--text-tertiary)" }}>
-            Optional copy shown on the public share page.
-          </p>
-        </div>
-        <Input
-          label="Title"
-          value={notesTitle}
-          onChange={(e) => setNotesTitle(e.target.value)}
-          placeholder="e.g. Bansos Token"
-          disabled={busy}
-        />
-        <Input
-          label="Subtitle"
-          value={notesSubtitle}
-          onChange={(e) => setNotesSubtitle(e.target.value)}
-          placeholder="e.g. Come and save your tokens"
-          disabled={busy}
-        />
-        <Input
-          label="Body"
-          value={notesBody}
-          onChange={(e) => setNotesBody(e.target.value)}
-          placeholder="Free-form notes for the recipient"
-          disabled={busy}
-        />
-      </section>
-      <section
-        className="modal-form-section-wide"
-        style={{
-          display: "flex",
-          flexDirection: "column",
-          gap: "12px",
-          padding: "12px",
-          borderRadius: "12px",
-          border: "1px solid var(--inner-border)",
-          background: "var(--surface-2)",
-        }}
-      >
-        <div>
-          <h3 style={{ fontSize: "13px", fontWeight: 700, color: "var(--text-primary)" }}>
-            Access
-          </h3>
-          <p style={{ marginTop: "2px", fontSize: "11px", color: "var(--text-tertiary)" }}>
-            Whitelist — if set, every other model is denied. Leave empty to allow all.
-          </p>
-        </div>
-        <div>
-          <label
-            style={{
-              fontSize: "11px",
-              fontWeight: 600,
-              color: "var(--text-secondary)",
-              display: "block",
-              marginBottom: "6px",
-            }}
-          >
-            Allowed models
-          </label>
-          <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", marginBottom: "8px" }}>
-            {models.length === 0 ? (
-              <span style={{ fontSize: "11px", color: "var(--text-tertiary)" }}>
-                All models allowed
-              </span>
-            ) : (
-              models.map((m) => (
-                <span
-                  key={m}
-                  style={{
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: "4px",
-                    fontFamily: "var(--font-mono)",
-                    fontSize: "11px",
-                    background: "var(--accent-soft)",
-                    color: "var(--accent)",
-                    padding: "2px 8px",
-                    borderRadius: "6px",
-                    border: "1px solid var(--accent)",
-                  }}
-                >
-                  {m}
-                  <button
-                    type="button"
-                    onClick={() => setModels((prev) => prev.filter((x) => x !== m))}
-                    style={{
-                      background: "transparent",
-                      border: "none",
-                      cursor: "pointer",
-                      padding: 0,
-                      display: "flex",
-                    }}
-                  >
-                    ×
-                  </button>
-                </span>
-              ))
-            )}
-          </div>
-          <Button
-            variant="secondary"
-            size="sm"
-            type="button"
-            onClick={() => setPickerOpen(true)}
-            disabled={busy}
-          >
-            Browse models
-          </Button>
-          <ModelPickerModal
-            open={pickerOpen}
-            onClose={() => setPickerOpen(false)}
-            selected={models}
-            onToggle={(v) =>
-              setModels((prev) => (prev.includes(v) ? prev.filter((x) => x !== v) : [...prev, v]))
-            }
-            title="Select allowed models"
-            multi
-          />
-        </div>
-        <Input
-          label="Provider allowlist (comma-separated)"
-          value={providerAllowlist}
-          onChange={(e) => setProviderAllowlist(e.target.value)}
-          placeholder="openai, anthropic"
-          disabled={busy}
-        />
-        <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
-          {TENANT_KEY_SCOPES.map((scope) => (
-            <label
-              key={scope}
-              title={SCOPE_DESCRIPTIONS[scope]}
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: "6px",
-                fontSize: "11px",
-                cursor: "pointer",
-              }}
-            >
-              <input
-                type="checkbox"
-                checked={scopes.includes(scope)}
-                onChange={() => toggleScope(scope)}
-                disabled={busy}
-              />
-              {scope}
-            </label>
-          ))}
-        </div>
-      </section>
-      <div
-        className="modal-form-actions"
-        style={{
-          display: "flex",
-          justifyContent: "flex-end",
-          gap: "8px",
-          borderTop: "1px solid var(--inner-border)",
-          paddingTop: "12px",
-        }}
-      >
-        <Button variant="secondary" size="sm" onClick={onClose} disabled={busy}>
-          Cancel
-        </Button>
-        <Button size="sm" disabled={busy || (mode === "create" && !label.trim())} onClick={submit}>
-          {busy ? "Saving…" : mode === "create" ? "Create API key" : "Save changes"}
-        </Button>
+  const primaryLabel = vendorAccounts.find(account => account.id === primary)?.label ?? accounts.find(account => account.vendorSessionId === primary && primary !== null)?.vendorSessionLabel ?? (primary ? `Unavailable account (${primary})` : "");
+  const policyErrors = restricted ? accountSelectionErrors(accounts, selected, primary) : {};
+  const budgetInvalid = (budgetMode === "one-time" ? [lifetime] : [daily, monthly]).some(value => value.trim() !== "" && parseTokenLimit(value) === undefined);
+  const numberInvalid = [rpm, concurrent].some(value => value.trim() !== "" && parseLimit(value) === undefined);
+  const mustValidatePolicy = mode === "create" || policyDirty;
+  const policyInvalid = keyMode === "share" && restricted && mustValidatePolicy && (selected.length === 0 || incompleteAccounts > 0 || accountQuery.isPending || accountQuery.isError || Object.keys(policyErrors).length > 0);
+  const valid = !busy && !(mode === "create" && !label.trim()) && !budgetInvalid && !numberInvalid && !policyInvalid && !(keyMode === "share" && rosterBlocked) && refreshingSession === null;
+  useEffect(() => { onValidityChange?.(valid); }, [valid, onValidityChange]);
+  const activePools = (poolsQuery.data ?? []).filter(pool => pool.status === "active");
+  const selectedPool = poolsQuery.data?.find(pool => pool.id === networkPoolId);
+  const poolOptions = [
+    { value: DEFAULT_EGRESS, label: "Default (provider routing)" },
+    ...activePools.map(pool => ({ value: pool.id, label: networkPoolLabel(pool) })),
+    ...(networkPoolId !== DEFAULT_EGRESS && !activePools.some(pool => pool.id === networkPoolId)
+      ? [{ value: networkPoolId, label: selectedPool ? `${networkPoolLabel(selectedPool)} (${selectedPool.status})` : `Saved pool ${networkPoolId} (unavailable)` }] : []),
+  ];
+  const refresh = async (session: string) => {
+    setRefreshingSession(session);
+    setRefreshNotice(null);
+    try {
+      const result = await refreshAccounts.mutateAsync(session);
+      const reread = await accountQuery.refetch();
+      if (reread.isError) throw reread.error;
+      setRefreshNotice(`${result.updated} keys updated; ${result.unmatched} unmatched, ${result.unavailable} unavailable.${result.routingRefreshWarning ? " Routing refresh could not be confirmed." : ""} Your selections and other fields were kept.`);
+    } catch {
+      setRefreshNotice("Metadata refresh failed. Your selections and other fields were kept. Reconnect the vendor account if needed, then try again.");
+    } finally { setRefreshingSession(null); }
+  };
+  const submit = async () => {
+    if (!valid) return;
+    setSubmitError(null);
+    try {
+      await onDone({
+        label: label.trim(), ...keyCredentialFields(keyMode, customKey, prefix), scopes,
+        modelAllowlist: models, providerAllowlist: providers,
+        ...(keyMode === "share" && (mode === "create" || policyDirty) ? { providerAccountAllowlist: restricted ? selected : null, primaryVendorSessionId: restricted ? primary : null } : {}),
+        networkPoolId: networkPoolId === DEFAULT_EGRESS ? (mode === "create" ? undefined : null) : networkPoolId,
+        requestsPerMinute: parseLimitOrNull(rpm), maxConcurrentRequests: parseLimitOrNull(concurrent),
+        dailyTokenLimit: budgetMode === "one-time" ? null : parseTokenLimit(daily) ?? null,
+        monthlyTokenLimit: budgetMode === "one-time" ? null : parseTokenLimit(monthly) ?? null,
+        lifetimeTokenBudget: budgetMode === "one-time" ? parseTokenLimit(lifetime) ?? null : null,
+        notesTitle: notesTitle.trim(), notesSubtitle: notesSubtitle.trim(), notesBody: notesBody.trim(),
+      });
+    } catch (error) {
+      const api = error as ApiErrorShape;
+      const messages: Readonly<Record<string, string>> = {
+        duplicate_vendor_group: "Select only one key per vendor group within each account. Review the selected keys below.",
+        invalid_account_selection: "A selected key is unavailable or its metadata changed. Review the account list and refresh metadata.",
+        invalid_primary_account: "The primary vendor account must contain a selected key. Choose another account or clear primary.",
+      };
+      setSubmitError(messages[api.code ?? ""] ?? api.message ?? "Could not save this API key. Your changes were kept.");
+    }
+  };
+  return <form id={formId} className="key-form" onSubmit={event => { event.preventDefault(); void submit(); }}>
+    <aside className="key-policy-summary" aria-label="Policy summary">
+      <strong>{keyMode === "share" ? "Share template" : "Personal credential"}</strong>
+      <span>{models.length ? `${models.length} allowed models` : "All models"}{keyMode === "share" ? ` · ${restricted ? `${selected.length} selected keys` : "All authorized accounts"} · ${restricted && primary ? `Primary: ${primaryLabel}` : "No per-key primary"}` : " · Existing routing policy retained"}</span>
+      {mode === "edit" && (record?.keyMode === "share" || keyMode === "share") ? <p>Policy edits apply to future children only. Existing children keep their original policy.</p> : null}
+    </aside>
+    {submitError ? <p className="form-error key-form-alert" role="alert">{submitError}</p> : null}
+    <section className="key-form-section">
+      <header><span className="key-section-number">01</span><div><h3>Identity and credential mode</h3><p>A recognizable name and the right kind of access.</p></div></header>
+      <div className="key-mode-options" role="group" aria-label="Credential mode">
+        {(["personal", "share"] as const).map(value => <button type="button" key={value} aria-pressed={keyMode === value} disabled={busy} onClick={() => setKeyMode(value)}>
+          <strong>{value === "personal" ? "Personal" : "Share template"}</strong><span>{value === "personal" ? "A credential for your clients" : "Recipients generate their own keys"}</span>
+        </button>)}
       </div>
-    </div>
-  );
+      <p className="key-form-hint">{keyMode === "share" ? "A share template does not authenticate requests. Recipients generate their own child key from its public enrollment page." : record?.keyMode === "share" ? "Converting this template to a personal key revokes all child keys and enrollment links. A new personal secret will be shown once." : "A personal key authenticates requests directly; its secret is shown once when created or rotated."}</p>
+      {record?.keyMode === "personal" && keyMode === "share" ? <p className="key-warning">Converting to a share template invalidates the current personal secret.</p> : null}
+      <div className="key-form-grid">
+        <Input id={`${formId}-name`} label="Name" value={label} onChange={event => setLabel(event.target.value)} placeholder="Team access" disabled={busy} autoFocus />
+        {mode === "create" ? <Input id={`${formId}-prefix`} label="Key prefix" value={prefix} onChange={event => setPrefix(event.target.value)} placeholder="rk_ (default)…" disabled={busy || customKey.trim().length > 0} /> : null}
+      </div>
+      {mode === "create" && keyMode === "personal" ? <Input id={`${formId}-secret`} label="Custom API key value (optional)" value={customKey} onChange={event => setCustomKey(event.target.value)} placeholder="Leave blank to generate…" disabled={busy} /> : null}
+    </section>
+    <section className="key-form-section">
+      <header><span className="key-section-number">02</span><div><h3>Model and account access</h3><p>Model permissions and the exact credentials allowed to serve them.</p></div></header>
+      <div className="key-model-selection"><strong>Allowed models</strong><p className="key-form-hint">An empty model allowlist permits all models. Provider and account rules still apply.</p>
+        <div className="key-model-chips">{models.length === 0 ? <span>All models allowed</span> : models.map(model => <span key={model}><code>{model}</code><button type="button" aria-label={`Remove model ${model}`} disabled={busy} onClick={() => setModels(current => current.filter(value => value !== model))}>×</button></span>)}</div>
+        <Button size="sm" onClick={() => setPickerOpen(true)} disabled={busy}>Browse models</Button>
+        <ModelPickerModal open={pickerOpen} onClose={() => setPickerOpen(false)} selected={models} onToggle={value => setModels(current => current.includes(value) ? current.filter(item => item !== value) : [...current, value])} title="Select allowed models" multi />
+      </div>
+      <div className="key-provider-selection">
+        <Select id={`${formId}-providers`} label="Provider allowlist" aria-label="Provider allowlist" value="" placeholder="Add provider…" disabled={busy}
+          options={[...providerOptions].filter(([id]) => !providers.includes(id)).sort((left, right) => left[1].localeCompare(right[1])).map(([value, label]) => ({ value, label }))}
+          onValueChange={value => { if (value && !providers.includes(value)) changeProviders([...providers, value]); }} />
+        <div className="key-model-chips" aria-label="Selected providers">{providers.length === 0 ? <span>All providers allowed</span> : providers.map(provider => <span key={provider}><code>{providerOptions.get(provider) ?? providerDisplayName(provider)}</code><button type="button" aria-label={`Remove provider ${provider}`} disabled={busy} onClick={() => changeProviders(providers.filter(value => value !== provider))}>×</button></span>)}</div>
+        <p className="key-form-hint">Add one or more providers. An empty selection permits all providers. Account choices follow this selection; changing providers removes selected keys outside the new scope.</p>
+        {providersQuery.isError ? <p role="alert" className="key-form-hint">Could not load the provider catalog. Saved providers are retained. <button type="button" disabled={providersQuery.isFetching} onClick={() => void providersQuery.refetch()}>Retry provider list</button></p> : null}
+      </div>
+      {keyMode === "share" ? <>
+      <fieldset className="key-account-mode"><legend>Account policy</legend>
+        <label><input type="radio" name={`${formId}-account-mode`} checked={!restricted} disabled={busy} onChange={() => { setRestricted(false); setPolicyDirty(true); }} /> All authorized accounts <small>Unrestricted provider routing</small></label>
+        <label><input type="radio" name={`${formId}-account-mode`} checked={restricted} disabled={busy} onChange={() => { setRestricted(true); setPolicyDirty(true); }} /> Only selected accounts and keys <small>No fallback outside your selection</small></label>
+      </fieldset>
+      {rosterBlocked ? <div role="alert" className="key-form-alert"><p>{modelsCatalog.isLoading ? "Resolving selected models before loading accounts…" : "Accounts are not loaded: the selected models have no matching provider scope, or their provider identity is unknown or ambiguous. Choose a matching explicit provider or clear the model selection."}</p>{modelsCatalog.isError ? <Button size="sm" onClick={modelsCatalog.refetch}>Retry model catalog</Button> : null}</div> : models.length > 0 ? <p className="key-form-hint">Account choices follow the selected models and providers. This display filter does not change your saved permissions.</p> : null}
+      {!rosterBlocked && accountQuery.isPending && !accountQuery.data ? <p role="status" className="key-form-hint">Loading authorized accounts…</p> : null}
+      {!rosterBlocked && accountQuery.isError ? <div role="alert" className="key-form-alert"><p>Could not load authorized accounts. Saved selections have not been removed.</p><Button size="sm" onClick={() => void accountQuery.refetch()} disabled={accountQuery.isFetching}>Retry account list</Button></div> : null}
+      {refreshNotice ? <p role="status" className="key-form-hint">{refreshNotice}</p> : null}
+      {!rosterBlocked ? <ApiKeyAccountPicker accounts={accounts} vendorAccounts={vendorAccounts} providerIds={rosterScope.providerIds} loading={accountQuery.isPending} selected={selected} primary={primary} restricted={restricted} busy={busy || refreshingSession !== null}
+        errors={restricted ? policyErrors : {}} refreshingSession={refreshingSession} onRefresh={session => void refresh(session)}
+        onIncompleteChange={setIncompleteAccounts}
+        onSelect={ids => { setSelected(ids); setPolicyDirty(true); }} onPrimary={session => { setPrimary(session); setPolicyDirty(true); }} /> : null}
+      {mode === "edit" && !policyDirty && Object.keys(policyErrors).length > 0 ? <p className="key-form-hint">The saved policy is retained for unrelated edits. Changing account access requires resolving the highlighted selections.</p> : null}
+      </> : null}
+    </section>
+    <section className="key-form-section">
+      <header><span className="key-section-number">03</span><div><h3>Limits and Proxy</h3><p>Control usage and keep egress predictable.</p></div></header>
+      <div className="key-form-grid"><Input id={`${formId}-rpm`} label="Requests per minute" type="number" min="1" value={rpm} onChange={event => setRpm(event.target.value)} placeholder="Unlimited…" disabled={busy} />
+        <Input id={`${formId}-concurrent`} label="Max concurrent requests" type="number" min="1" value={concurrent} onChange={event => setConcurrent(event.target.value)} placeholder="Unlimited…" disabled={busy} /></div>
+      <div className="key-budget-head"><div><strong>Token budget</strong><p className="key-form-hint">{budgetMode === "one-time" ? "One-time cap; it does not reset." : "Daily and monthly limits reset automatically."}</p></div>
+        <div className="key-budget-mode" role="group" aria-label="Token budget mode">{(["recurring", "one-time"] as const).map(value => <button type="button" key={value} disabled={busy} aria-pressed={budgetMode === value} onClick={() => setBudgetMode(value)}>{value === "recurring" ? "Recurring" : "One-time"}</button>)}</div>
+      </div>
+      {budgetMode === "one-time" ? <TokenBudgetField label="One-time token limit" value={lifetime} onChange={setLifetime} disabled={busy} /> : <div className="key-form-grid"><TokenBudgetField label="Daily token limit" value={daily} onChange={setDaily} disabled={busy} /><TokenBudgetField label="Monthly token limit" value={monthly} onChange={setMonthly} disabled={busy} /></div>}
+      {budgetInvalid || numberInvalid ? <p role="alert" className="form-error">Use a positive limit, or leave it empty for unlimited. Token limits accept K, M, B and T.</p> : null}
+      <Select id={`${formId}-egress`} label="Egress pool" aria-label="Proxy pool for this key" value={networkPoolId} onValueChange={setNetworkPoolId} disabled={busy || poolsQuery.isPending} options={poolOptions} />
+      {!poolsQuery.isPending && activePools.length === 0 && networkPoolId === DEFAULT_EGRESS ? <p className="key-form-hint">No active proxy pool exists in this tenant. Default (provider routing) remains in use.</p> : null}
+      <p className="key-form-hint">{keyMode === "share" ? "Forces this template and every child key minted from it through one network pool. " : ""}{egressHint(networkPoolId, poolsQuery.data ?? [])}</p>
+    </section>
+    <details className="key-form-section key-advanced"><summary><span className="key-section-number">04</span><span>Advanced · scopes and share notes</span></summary>
+      <fieldset className="key-scopes"><legend>Assignable scopes</legend>{TENANT_KEY_SCOPES.map(scope => <label key={scope} title={SCOPE_DESCRIPTIONS[scope]}><input type="checkbox" checked={scopes.includes(scope)} disabled={busy} onChange={() => setScopes(current => current.includes(scope) ? current.filter(value => value !== scope) : [...current, scope])} /><span>{scope}<small>{SCOPE_DESCRIPTIONS[scope]}</small></span></label>)}</fieldset>
+      <div className="key-form-grid"><Input id={`${formId}-notes-title`} label="Title" value={notesTitle} onChange={event => setNotesTitle(event.target.value)} disabled={busy} /><Input id={`${formId}-notes-subtitle`} label="Subtitle" value={notesSubtitle} onChange={event => setNotesSubtitle(event.target.value)} disabled={busy} /></div>
+      <Input id={`${formId}-notes-body`} label="Body" value={notesBody} onChange={event => setNotesBody(event.target.value)} disabled={busy} />
+      <p className="key-form-hint">Share notes are optional copy shown on the public share page. Existing model prefix and denylist rules remain unchanged.</p>
+    </details>
+    {!hideActions ? <div className="key-form-actions"><Button size="sm" onClick={onClose} disabled={busy}>Cancel</Button><Button size="sm" type="submit" disabled={!valid}>{busy ? "Saving…" : mode === "create" ? "Create API key" : "Save changes"}</Button></div> : null}
+  </form>;
 }

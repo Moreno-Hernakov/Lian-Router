@@ -29,9 +29,38 @@ import {
   type ShareLinkResponse,
 } from "./contracts";
 import type { SharedKeyActivityDetail, SharedKeySummary } from "../../share/share-usage";
+import { missingAccountOption, validateAccountPolicy, type ApiKeyAccountOptionsResponse, type AccountMetadataRefreshResult } from "./account-policy";
 
 export function createApiKeyOperations(config: ApiKeyConfig) {
   const operations = {
+    async listAccountOptions(access: AccessDecision | undefined, keyId?: string, providerIds: readonly string[] = []): Promise<ApiKeyAccountOptionsResponse> {
+      const authorized = requireTenantScope(access, "dashboard:read");
+      if (!config.accountOptions) throw new ConsoleDomainError("account_selection_unavailable", 503, "Account selection is unavailable");
+      const selectedProviders = providerIds.length > 0 ? [...new Set(providerIds)].sort() : undefined;
+      const [leaves, vendorAccounts] = await Promise.all([
+        config.accountOptions.list(authorized.tenantId, selectedProviders),
+        !selectedProviders || selectedProviders.includes("xingchi") ? config.accountOptions.listVendorAccounts(authorized.tenantId) : Promise.resolve([]),
+      ]);
+      const accounts = [...leaves];
+      if (keyId !== undefined) {
+        const key = await config.store.get(authorized.tenantId, keyId);
+        if (!key || key.tenantId !== authorized.tenantId) throw new ConsoleDomainError("key_not_found", 404, "Key not found");
+        if (!selectedProviders) {
+          const present = new Set(accounts.map(account => account.id));
+          for (const id of key.providerAccountAllowlist ?? []) if (!present.has(id)) accounts.push(missingAccountOption(id));
+        }
+      }
+      return { accounts, vendorAccounts };
+    },
+    async refreshAccountOptions(access: AccessDecision | undefined, vendorSessionId: string): Promise<AccountMetadataRefreshResult & ApiKeyAccountOptionsResponse> {
+      const authorized = requireTenantScope(access, "dashboard:write");
+      if (!config.refreshAccountMetadata || !config.accountOptions) throw new ConsoleDomainError("account_selection_unavailable", 503, "Account metadata refresh is unavailable");
+      if (typeof vendorSessionId !== "string" || vendorSessionId.length === 0 || vendorSessionId.length > 128) throw new ConsoleDomainError("invalid_account_selection", 400, "Choose a valid vendor account");
+      const result = await config.refreshAccountMetadata(authorized.tenantId, vendorSessionId);
+      await config.auditSink?.record({ access: authorized, action: "api_key.account_metadata_refreshed", target: vendorSessionId });
+      const [accounts, vendorAccounts] = await Promise.all([config.accountOptions.list(authorized.tenantId), config.accountOptions.listVendorAccounts(authorized.tenantId)]);
+      return { ...result, accounts, vendorAccounts };
+    },
     async listKeys(access: AccessDecision | undefined): Promise<ApiKeyResponse[]> {
         const authorized = requireTenantScope(access, "dashboard:read");
         const records = await config.store.list(authorized.tenantId);
@@ -98,6 +127,7 @@ export function createApiKeyOperations(config: ApiKeyConfig) {
         authorized.tenantId,
         request.networkPoolId,
       );
+      await validateAccountPolicy(config.accountOptions, authorized.tenantId, request.providerAccountAllowlist ?? null, request.primaryVendorSessionId ?? null, request.providerAllowlist);
       const generated =
         keyMode === "personal"
           ? request.key === undefined
@@ -123,6 +153,8 @@ export function createApiKeyOperations(config: ApiKeyConfig) {
         ...(request.maxConcurrentRequests == null ? {} : { maxConcurrentRequests: request.maxConcurrentRequests }),
         ...(request.modelPrefix === undefined ? {} : { modelPrefix: request.modelPrefix }),
         ...(request.providerAllowlist === undefined ? {} : { providerAllowlist: request.providerAllowlist }),
+        providerAccountAllowlist: request.providerAccountAllowlist ?? null,
+        primaryVendorSessionId: request.primaryVendorSessionId ?? null,
         ...(request.modelAllowlist === undefined ? {} : { modelAllowlist: request.modelAllowlist }),
         ...(request.modelDenylist === undefined ? {} : { modelDenylist: request.modelDenylist }),
         ...(typeof networkPoolId === "string" ? { networkPoolId } : {}),
@@ -169,6 +201,15 @@ export function createApiKeyOperations(config: ApiKeyConfig) {
         authorized.tenantId,
         patchRequest.networkPoolId,
       );
+      const accountSelectionChanged = patchRequest.providerAccountAllowlist !== undefined &&
+        JSON.stringify(patchRequest.providerAccountAllowlist === null ? null : [...patchRequest.providerAccountAllowlist].sort()) !==
+        JSON.stringify(current.providerAccountAllowlist == null ? null : [...current.providerAccountAllowlist].sort());
+      if (accountSelectionChanged || (patchRequest.primaryVendorSessionId !== undefined && patchRequest.primaryVendorSessionId !== (current.primaryVendorSessionId ?? null)) || patchRequest.providerAllowlist !== undefined) {
+        await validateAccountPolicy(config.accountOptions, authorized.tenantId,
+          patchRequest.providerAccountAllowlist === undefined ? current.providerAccountAllowlist ?? null : patchRequest.providerAccountAllowlist,
+          patchRequest.primaryVendorSessionId === undefined ? current.primaryVendorSessionId ?? null : patchRequest.primaryVendorSessionId,
+          patchRequest.providerAllowlist ?? current.providerAllowlist);
+      }
 
       const nextMode = patchRequest.keyMode ?? current.keyMode;
       const modeChanged = nextMode !== current.keyMode;
@@ -230,6 +271,8 @@ export function createApiKeyOperations(config: ApiKeyConfig) {
         ...(patchRequest.maxConcurrentRequests === undefined ? {} : { maxConcurrentRequests: patchRequest.maxConcurrentRequests }),
         ...(patchRequest.modelPrefix === undefined ? {} : { modelPrefix: patchRequest.modelPrefix }),
         ...(patchRequest.providerAllowlist === undefined ? {} : { providerAllowlist: patchRequest.providerAllowlist }),
+        ...(patchRequest.providerAccountAllowlist === undefined ? {} : { providerAccountAllowlist: patchRequest.providerAccountAllowlist }),
+        ...(patchRequest.primaryVendorSessionId === undefined ? {} : { primaryVendorSessionId: patchRequest.primaryVendorSessionId }),
         ...(patchRequest.modelAllowlist === undefined ? {} : { modelAllowlist: patchRequest.modelAllowlist }),
         ...(patchRequest.modelDenylist === undefined ? {} : { modelDenylist: patchRequest.modelDenylist }),
         ...(networkPoolId === undefined ? {} : { networkPoolId }),
@@ -460,6 +503,8 @@ const apiKeyBody = t.Object({
   maxConcurrentRequests: t.Optional(t.Union([t.Number(), t.Null()])),
   modelPrefix: t.Optional(t.String()),
   providerAllowlist: t.Optional(t.Array(t.String())),
+  providerAccountAllowlist: t.Optional(t.Union([t.Array(t.String()), t.Null()])),
+  primaryVendorSessionId: t.Optional(t.Union([t.String(), t.Null()])),
   modelAllowlist: t.Optional(t.Array(t.String())),
   modelDenylist: t.Optional(t.Array(t.String())),
   // Nullable so a PATCH can detach the binding; omitted leaves it alone.
@@ -482,6 +527,14 @@ export function createApiKeyRoutes(config: ApiKeyConfig): Elysia {
       } catch (error) {
         return errorResponse(error, set, "API-key operation failed");
       }
+    })
+    .get("/account-options", async ({ request, query, set }) => {
+      try { return await factory.listAccountOptions(config.accessResolver(request), typeof query.keyId === "string" ? query.keyId : undefined, new URL(request.url).searchParams.getAll("providerIds")); }
+      catch (error) { return errorResponse(error, set, "Account options operation failed"); }
+    })
+    .post("/account-options/refresh", { body: t.Object({ vendorSessionId: t.String() }) }, async ({ request, body, set }) => {
+      try { return await factory.refreshAccountOptions(config.accessResolver(request), body.vendorSessionId); }
+      catch (error) { return errorResponse(error, set, "Account metadata refresh failed"); }
     })
     .get("/:keyId", async ({ request, params, set }) => {
       try {

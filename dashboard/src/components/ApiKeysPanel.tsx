@@ -98,6 +98,8 @@ export function ApiKeysPanel(): ReactNode {
   const rotateKey = useRotateApiKey();
   const [createOpen, setCreateOpen] = useState(false);
   const [editTarget, setEditTarget] = useState<ApiKeyResponse | null>(null);
+  const [createValid, setCreateValid] = useState(false);
+  const [editValid, setEditValid] = useState(false);
   const [revokeTarget, setRevokeTarget] = useState<ApiKeyResponse | null>(null);
   const [rotateTarget, setRotateTarget] = useState<ApiKeyResponse | null>(null);
   const [revealedSecret, setRevealedSecret] = useState<string | null>(null);
@@ -421,49 +423,25 @@ export function ApiKeysPanel(): ReactNode {
         )}
       </CardBody>
 
-      <Dialog open={createOpen} onClose={() => setCreateOpen(false)} title="Create API Key" width={680}>
-        <ApiKeyForm
-          mode="create"
-          record={null}
-          busy={createKey.isPending}
-          onClose={() => setCreateOpen(false)}
-          onDone={(input: KeyFormInput) => {
-            createKey.mutate(input, {
-              onSuccess: (res) => {
-                setCreateOpen(false);
-                setRevealedSecret(oneTimeSecretForMode(input.keyMode, res.secret));
-              },
-              onError: (error) => toast.error(getErrorMessage(error, "Could not create API key.")),
-            });
-          }}
-        />
+      <Dialog open={createOpen} onClose={() => setCreateOpen(false)} title="Create API Key" width={880}
+        footer={<div className="key-dialog-actions"><span>Review the policy before creating.</span><Button size="sm" onClick={() => setCreateOpen(false)} disabled={createKey.isPending}>Cancel</Button><Button size="sm" type="submit" form="create-api-key" disabled={!createValid || createKey.isPending}>{createKey.isPending ? "Saving…" : "Create API key"}</Button></div>}>
+        <ApiKeyForm key="create" mode="create" record={null} busy={createKey.isPending} formId="create-api-key" hideActions onValidityChange={setCreateValid}
+          onClose={() => setCreateOpen(false)} onDone={async (input: KeyFormInput) => {
+            const result = await createKey.mutateAsync(input);
+            setCreateOpen(false);
+            setRevealedSecret(oneTimeSecretForMode(input.keyMode, result.secret));
+          }} />
       </Dialog>
 
-      <Dialog
-        open={editTarget !== null}
-        onClose={() => setEditTarget(null)}
-        title="Edit API Key"
-        width={760}
-      >
-        <ApiKeyForm
-          mode="edit"
-          record={editTarget}
-          busy={updateKey.isPending}
-          onClose={() => setEditTarget(null)}
-          onDone={(input: KeyFormInput) => {
+      <Dialog open={editTarget !== null} onClose={() => setEditTarget(null)} title="Edit API Key" width={880}
+        footer={<div className="key-dialog-actions"><span>Existing child keys keep their original policy.</span><Button size="sm" onClick={() => setEditTarget(null)} disabled={updateKey.isPending}>Cancel</Button><Button size="sm" type="submit" form="edit-api-key" disabled={!editValid || updateKey.isPending}>{updateKey.isPending ? "Saving…" : "Save changes"}</Button></div>}>
+        <ApiKeyForm key={editTarget?.id ?? "edit"} mode="edit" record={editTarget} busy={updateKey.isPending} formId="edit-api-key" hideActions onValidityChange={setEditValid}
+          onClose={() => setEditTarget(null)} onDone={async (input: KeyFormInput) => {
             if (!editTarget) return;
-            updateKey.mutate(
-              { keyId: editTarget.id, request: input },
-              {
-                onSuccess: (res) => {
-                  setEditTarget(null);
-                  setRevealedSecret(oneTimeSecretForMode(input.keyMode, res.secret));
-                },
-                onError: (error) => toast.error(getErrorMessage(error, "Could not update API key.")),
-              },
-            );
-          }}
-        />
+            const result = await updateKey.mutateAsync({ keyId: editTarget.id, request: input });
+            setEditTarget(null);
+            setRevealedSecret(oneTimeSecretForMode(input.keyMode, result.secret));
+          }} />
       </Dialog>
 
       <Dialog

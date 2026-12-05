@@ -1,6 +1,6 @@
 import { GENERIC_API_KEY_SPECS } from "./integrations/configured-openai-providers";
 import { createApiKeyAdapter } from "./integrations/configured-provider";
-import { ProviderRegistry, parseProviderId, toRegistration, type ProviderAuthentication, type ProviderModule } from "./provider-registry";
+import { ProviderRegistry, toRegistration, type ProviderAuthentication, type ProviderModule } from "./provider-registry";
 import type { OAuthLoginClient } from "./authentication/oauth-flow-store";
 import type { OAuthTokenRefresher } from "./authentication/oauth-refresh-service";
 import { BUNDLED_PROVIDER_METADATA, PROVIDER_COMPATIBILITY_PROFILES, providerRequiresAccount, providerUpstreamHost, providerDefaultWireFamily, type BundledProviderId } from "./provider-metadata";
@@ -92,14 +92,15 @@ function openAIModelDiscovery(
  */
 async function xingchiModelDiscovery(): Promise<ProviderModelDiscovery> {
   return async ({ baseUrl, credential, fetcher }) => {
+    // The bundled metadata base is the bare origin (dispatch joins `/v1/...`
+    // onto it), so the guard accepts the origin as well as the `/v1` root the
+    // vendor advertises. Anything else is a custom row and is not ours to read.
     const normalizedBase = baseUrl.replace(/\/+$/, "");
-    if (normalizedBase !== XINGCHI_API_BASE_URL) return null;
+    const origin = new URL(XINGCHI_API_BASE_URL).origin;
+    if (normalizedBase !== XINGCHI_API_BASE_URL && normalizedBase !== origin) return null;
     const discovered = await fetchOpenAICompatibleModels({
-      baseUrl: normalizedBase,
+      baseUrl: XINGCHI_API_BASE_URL,
       providerId: "xingchi",
-      // Xingchi publishes no Astra limits/capabilities in its public catalog.
-      // Keep absent fields unknown rather than borrowing another reseller's facts.
-      metadataFallback: (modelId) => modelId === "gpt-6-astra" ? "none" : "catalog",
       headers: { authorization: `Bearer ${credential}` },
       ...(fetcher ? { fetcher } : {}),
     });
@@ -462,6 +463,42 @@ export const PROVIDER_CAPABILITIES = {
     // Token-plan keys are cluster-specific; discovery runs against the bundled
     // SGP origin, the same one this row dispatches to.
     loadModelDiscovery: openAIModelDiscovery("xiaomitp", { headers: (credential) => ({ authorization: `Bearer ${credential}` }) }),
+  },
+  xingchi: {
+    // Canonical Xingchi adapter. The metadata base is the bare origin and these
+    // paths carry the version segment, because the catalog projection strips a
+    // base path the endpoint already repeats: a `/v1` base would leave
+    // `/responses` on every row and dispatch it at the origin root.
+    loadAdapter: async () =>
+      createApiKeyAdapter({
+        provider_id: "xingchi",
+        base_url: new URL(XINGCHI_API_BASE_URL).origin,
+        endpoint_paths_by_wire_family: {
+          chat: "/v1/chat/completions",
+          responses: "/v1/responses",
+          messages: "/v1/messages",
+        },
+        supported_wire_families: ["chat", "responses", "messages"],
+        // The vendor gates on client identity and answers `403 Unsupported
+        // client` to a request that presents only `content-type` +
+        // `authorization` — the shape a probe, or any fresh install with an
+        // empty compatibility profile, used to send. `omp` is in the accepted
+        // client list and is the face the live deployment presents, so it is
+        // stamped here rather than depending on an operator-populated row: a
+        // fresh install must not regress into the bare-SDK shape.
+        buildExtraHeaders: ompIdentityHeaders(),
+      }),
+    loadModelDiscovery: xingchiModelDiscovery,
+    modelDiscoveryRequiresCredential: true,
+    modelDiscoveryMode: "merge",
+    // The probe layer reads this map (the adapter reads the spec's snake_case
+    // copy); both must name the same paths or a probe exercises an endpoint the
+    // adapter would never call.
+    endpointPathsByWireFamily: {
+      chat: "/v1/chat/completions",
+      responses: "/v1/responses",
+      messages: "/v1/messages",
+    },
   },
   autoclaw: {
     loadAdapter: async () => createApiKeyAdapter((await import("./integrations/autoclaw/spec")).AUTOCLAW_SPEC),
@@ -855,31 +892,5 @@ export function createDefaultProviderRegistry(): ProviderRegistry {
   for (const provider of BUNDLED_PROVIDER_MODULES) {
     registry.register(toRegistration(provider));
   }
-  registry.register({
-    provider_id: parseProviderId("xingchi"),
-    upstream_host: { hostname: "api.xingchiapi.com", port: 443 },
-    load: async () => createApiKeyAdapter({
-      provider_id: parseProviderId("xingchi"),
-      base_url: new URL(XINGCHI_API_BASE_URL).origin,
-      endpoint_paths_by_wire_family: {
-        chat: "/v1/chat/completions",
-        responses: "/v1/responses",
-        messages: "/v1/messages",
-      },
-      supported_wire_families: ["chat", "responses", "messages"],
-      // The vendor gates on client identity and answers `403 Unsupported
-      // client` to a request that presents only `content-type` + `authorization`
-      // — the shape a probe, or any fresh install with an empty compatibility
-      // profile, used to send. `omp` is in the accepted client list and is the
-      // face the live deployment presents, so it is stamped here rather than
-      // depending on an operator-populated row: a fresh install must not
-      // regress into the bare-SDK shape. A BYOK registration for this id (a row
-      // with `base_url` set) replaces this one and carries its own identity.
-      buildExtraHeaders: ompIdentityHeaders(),
-    }),
-    loadModelDiscovery: xingchiModelDiscovery,
-    modelDiscoveryRequiresCredential: true,
-    modelDiscoveryMode: "merge",
-  });
   return registry;
 }

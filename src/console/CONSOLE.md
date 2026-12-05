@@ -120,6 +120,26 @@ write no audit row — only the global variants and `DELETE /accounts/:id` are a
 stderr and never blocks the mutation it describes; a routing-visible write that skips
 invalidation leaves the data plane stale until restart.
 
+API-key `providerAccountAllowlist` narrows routing to explicit local leaf IDs; NULL is
+unrestricted and an empty array denies all. `primaryVendorSessionId` prefers selected
+eligible leaves under one Xingchi login without changing global account priority.
+`GET /api-keys/account-options` is passive and owner-only; it includes disabled/unknown
+rows and missing selected IDs when `keyId` is supplied. Optional repeated `providerIds`
+parameters constrain leaf retrieval by exact `providerId` in the database query (no comma
+splitting). Active filters never synthesize missing saved selections, preserve the saved
+allowlist unchanged, and include vendor accounts only if `xingchi` is selected. An omitted
+filter preserves the full roster and unavailable-selection placeholders. Dashboard queries
+sort/deduplicate provider IDs for both the cache key and repeated parameters; an empty
+selection omits the filter. Explicit POST to
+`/api-keys/account-options/refresh` reconciles official Xingchi vendor metadata by full-key
+fingerprint plus exact tenant/session, never labels or model families. Unknown metadata
+cannot be selected for restricted Xingchi sharing. Each selected session permits at most
+one leaf per authoritative vendor group. Generic provider leaves do not require vendor
+metadata. Children copy policy and primary at issuance: editing a template affects future
+children only, while revocation still revokes existing children. Key policy is reloaded
+at request authentication; source-account metadata refresh invalidates the route snapshot.
+
+
 ## Auth (`auth/`)
 
 Sessions are opaque hashed DB tokens, not JWTs — the raw secret lives only in the

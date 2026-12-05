@@ -16,6 +16,7 @@ import type { OAuthRefreshService } from "../../providers/authentication/oauth-r
 import type { ValidatedNetworkBindingFactory } from "../../network/pool/resolver";
 import type { ByokUpstreamHost } from "../../providers/operations/provider-catalog-service";
 import type { AdmissionLease } from "../../security/admission";
+import { isProviderAccountAllowed } from "../../security/api-key-auth";
 import type { RouteCandidate, Reservation, RouteSnapshotService } from "../routing/route-model";
 import type { LianRouterDatabase } from "../../persistence/postgres";
 import { acquireAttemptLeases, releaseAttemptLeases } from "./leases";
@@ -118,7 +119,15 @@ interface AttemptLoopInput<TResult, TAdapter> {
 export async function runAttemptLoop<TResult, TAdapter>(
   input: AttemptLoopInput<TResult, TAdapter>,
 ): Promise<TResult> {
-  const { state, deps, candidates, leaseSource } = input;
+  const { state, deps, leaseSource } = input;
+  const authorization = leaseSource.authorizationSnapshot;
+  // The attempt boundary distrusts caller-provided fallback lists. Filter
+  // before credentials or leases, including retries and native compact.
+  const candidates = authorization.provider_account_allowlist == null
+    ? input.candidates
+    : input.candidates.filter(candidate => isProviderAccountAllowed(authorization, candidate));
+  if (candidates.length === 0 && authorization.provider_account_allowlist != null)
+    throw new GatewayError("model_not_found", 404, "no selected account serves this model");
   let lastError: unknown = input.exhaustedError;
   const refreshedCandidates = new Set<string>();
   // Same-candidate egress failover: a public provider candidate can carry many
@@ -145,6 +154,8 @@ export async function runAttemptLoop<TResult, TAdapter>(
     try {
       if (state.abortController.signal.aborted)
         throw new GatewayError("transport_closed", 499, "request was cancelled");
+      if (!isProviderAccountAllowed(authorization, candidate))
+        throw new GatewayError("model_not_found", 404, "no selected account serves this model");
       const { credential, adapter } = await input.prepare(candidate);
       const host = input.resolveHost?.(candidate);
       // Single attempt-lease manager owns acquisition order (admission →

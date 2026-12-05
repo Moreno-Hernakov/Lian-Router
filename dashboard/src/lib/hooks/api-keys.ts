@@ -8,6 +8,8 @@ import type {
   SharedKeySummary,
   OwnerSharedKeyActivityDetail,
   UpdateApiKeyResponse,
+  ApiKeyAccountOptionsResponse,
+  AccountMetadataRefreshResult,
 } from "../contracts";
 import { queryKeys } from "../query-keys";
 import { QUERY_OPTIONS, assertApiKeys, querySignal } from "./common";
@@ -122,6 +124,37 @@ export function useApiKeys() {
     queryFn: (context) =>
       consoleRequest<unknown>("/api-keys", { signal: querySignal(context) }).then(assertApiKeys),
     ...QUERY_OPTIONS,
+  });
+}
+
+/** Reads persisted safe metadata only; opening a form never contacts an upstream. */
+export function useApiKeyAccountOptions(keyId?: string, enabled = true, providerIds: readonly string[] = []) {
+  const queryKey = queryKeys.apiKeys.accountOptions(keyId, providerIds);
+  const params = new URLSearchParams();
+  if (keyId) params.set("keyId", keyId);
+  for (const providerId of queryKey[4]) params.append("providerIds", providerId);
+  const query = params.toString();
+  return useQuery({
+    queryKey,
+    queryFn: (context) => consoleRequest<ApiKeyAccountOptionsResponse>(
+      `/api-keys/account-options${query ? `?${query}` : ""}`,
+      { signal: querySignal(context) },
+    ),
+    ...QUERY_OPTIONS,
+    enabled,
+  });
+}
+
+/** Explicit owner action: reconcile one saved session, then refresh the safe roster. */
+export function useRefreshApiKeyAccountOptions() {
+  const client = useQueryClient();
+  return useMutation<AccountMetadataRefreshResult, ApiErrorShape, string>({
+    mutationFn: (vendorSessionId) => consoleRequest<AccountMetadataRefreshResult>("/api-keys/account-options/refresh", {
+      method: "POST", body: JSON.stringify({ vendorSessionId }),
+    }),
+    onSuccess: async () => {
+      await client.invalidateQueries({ queryKey: queryKeys.apiKeys.accountOptionsAll });
+    },
   });
 }
 

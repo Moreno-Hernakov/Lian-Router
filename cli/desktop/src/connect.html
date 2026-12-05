@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>LianRouter Console</title>
+<style>
+:root{color-scheme:dark;--bg:#111512;--panel:#1c241e;--text:#edf1e8;--muted:#aab8a9;--accent:#c9ed9b;--border:#52634c;--error:#ffb7ac}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:16px/1.6 'Segoe UI',sans-serif;display:grid;min-height:100vh;place-items:center;padding:32px}main{max-width:620px;width:100%;border-left:4px solid var(--accent);padding:12px 0 12px 32px}small{font:13px Consolas,monospace;letter-spacing:.12em;color:var(--accent)}h1{font-size:36px;line-height:1.1;margin:20px 0}p{color:var(--muted)}label{display:block;font-weight:600;margin-top:24px}input{display:block;width:100%;padding:13px;margin:8px 0;border:1px solid var(--border);border-radius:4px;background:var(--panel);color:var(--text);font:15px Consolas,monospace}button{margin-top:12px;background:var(--accent);color:var(--bg);font:600 16px 'Segoe UI',sans-serif;border:0;border-radius:4px;padding:12px 24px;cursor:pointer}:focus-visible{outline:3px solid var(--accent);outline-offset:4px}#error{color:var(--error);min-height:26px}footer{font-size:13px;color:var(--muted);margin-top:28px}
+</style>
+<main><small>LIANROUTER / REMOTE CONSOLE</small><h1>Your server.<br>One dedicated window.</h1>
+<p>Connect to an existing VPS console. This app does not install or start a gateway on this computer.</p>
+<form id="connect"><label for="url">Console address</label><input id="url" type="url" placeholder="https://your-server.example/console/" autocomplete="off" spellcheck="false" required autofocus maxlength="2048">
+<p id="error" role="alert"></p><button id="open">Connect to console</button></form>
+<footer>Only the address is saved here. Sign in on your server's own login page.<br>WebView2 manages your session in this app's separate Windows profile.<br>HTTPS required; HTTP is allowed only for a local SSH tunnel.</footer></main>
+<script>
+const input=document.getElementById('url'),error=document.getElementById('error'),button=document.getElementById('open');
+window.showError=message=>{error.textContent=message;button.disabled=false};
+document.getElementById('connect').addEventListener('submit',event=>{event.preventDefault();error.textContent='';button.disabled=true;window.ipc.postMessage(input.value)});
+</script></html>

@@ -164,6 +164,10 @@ export const providerAccounts = pgTable("provider_accounts", {
   /** Xingchi accounts selected for the preferred routing tier; siblings remain fallback. */
   isPrimary: boolean("is_primary").notNull().default(false),
   vendorSessionId: uuid("vendor_session_id").references(() => xingchiVendorSessions.id, { onDelete: "set null" }),
+  /** Authoritative vendor identity, populated only by official create/import/refresh. */
+  vendorKeyId: text("vendor_key_id"),
+  vendorGroupId: text("vendor_group_id"),
+  vendorGroupName: text("vendor_group_name"),
   credentialCiphertext: bytea("credential_ciphertext"),
   /**
    * HMAC fingerprint of the credential, never the plaintext secret. Nullable
@@ -573,6 +577,10 @@ export const apiKeys = pgTable(
       .default(0),
     maxConcurrentRequests: integer("max_concurrent_requests"),
     providerAllowlist: jsonb("provider_allowlist").$type<readonly string[]>(),
+    /** NULL unrestricted; [] explicitly denies every upstream account. */
+    providerAccountAllowlist: jsonb("provider_account_allowlist").$type<readonly string[]>(),
+    /** Copied policy identity, deliberately not SET NULL on session deletion. */
+    primaryVendorSessionId: uuid("primary_vendor_session_id"),
     modelAllowlist: jsonb("model_allowlist").$type<readonly string[]>(),
     modelDenylist: jsonb("model_denylist").$type<readonly string[]>(),
     modelPrefix: text("model_prefix"),

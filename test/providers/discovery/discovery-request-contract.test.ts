@@ -206,6 +206,10 @@ const EXPECTED: Readonly<Record<string, ExpectedDiscovery>> = {
   venice: { url: "https://api.venice.ai/api/v1/models", authHeader: "authorization" },
   "vercel-ai-gateway": { url: "https://ai-gateway.vercel.sh/v1/models", authHeader: "authorization" },
   xai: { url: "https://api.x.ai/v1/models", authHeader: "authorization" },
+  // Xingchi's roster is credential-scoped: `/v1/models` under the account's own
+  // bearer key. The bundled base is the bare origin, so discovery normalizes to
+  // the vendor's `/v1` root before joining `/models`.
+  xingchi: { url: "https://api.xingchiapi.com/v1/models", authHeader: "authorization" },
   // Zed mints an LLM token first, then reads `/models`; the first request is
   // the one that proves the credential reached the right host.
   zed: {

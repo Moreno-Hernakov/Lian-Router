@@ -2,6 +2,7 @@ import type { XingchiKeyCreationDependencies } from "./xingchi-key-creation";
 import type { XingchiKeyImportRequest, XingchiKeyImportResponse, XingchiKeyImportResult, XingchiVendorKeyListResponse } from "./xingchi-key-creation-contracts";
 import { ConsoleDomainError } from "../shared/errors";
 import type { AccessDecision } from "../../security/access-control";
+import { normalizeXingchiVendorId, sanitizeXingchiVendorGroupName, type CreateProviderAccountRequest, type XingchiKeyMetadata } from "../providers/catalog/contracts";
 
 const PAGE_SIZE = 100;
 const MAX_PAGES = 20;
@@ -34,32 +35,18 @@ function fullSecret(value: unknown): string | null {
   return value;
 }
 
-const MAX_GROUP_TEXT = 100;
-const CONTROL_CHARS = /[\x00-\x1f\x7f]/;
-const CREDENTIAL_SHAPE = /sk-[A-Za-z0-9_-]{12,}|Bearer\s+\S+/i;
-
-/** Display-only group identity. A malformed value degrades to null; it never fails the import. */
+/** Only canonical, non-conflicting official IDs may become persisted authorization metadata. */
 function groupIdentity(row: Record<string, unknown>): { readonly groupId: string | null; readonly groupName: string | null } {
-  const rawId = row.group_id ?? row.groupId ?? (row.group as Record<string, unknown> | undefined)?.id;
-  const groupId = typeof rawId === "string" && rawId.length > 0 && rawId.length <= 128 && !CONTROL_CHARS.test(rawId)
-    ? rawId
-    : typeof rawId === "number" && Number.isSafeInteger(rawId) && rawId > 0
-      ? String(rawId)
-      : null;
+  const nested = row.group && typeof row.group === "object" && !Array.isArray(row.group) ? row.group as Record<string, unknown> : undefined;
+  const rawIds = [row.group_id, row.groupId, nested?.id].filter((id) => id != null);
+  const ids = rawIds.map(normalizeXingchiVendorId);
+  const groupId = ids.length > 0 && ids.every((id) => id !== null && id === ids[0]) ? ids[0]! : null;
   const nestedGroup = row.group;
   const nestedGroups = row.groups;
   const rawName = row.group_name ?? row.groupName
     ?? (nestedGroup && typeof nestedGroup === "object" && !Array.isArray(nestedGroup) ? (nestedGroup as Record<string, unknown>).name : undefined)
     ?? (nestedGroups && typeof nestedGroups === "object" && !Array.isArray(nestedGroups) ? (nestedGroups as Record<string, unknown>).name : undefined);
-  const groupName = typeof rawName === "string"
-    && rawName.trim().length > 0
-    && rawName.length <= MAX_GROUP_TEXT
-    && !CONTROL_CHARS.test(rawName)
-    && !CREDENTIAL_SHAPE.test(rawName)
-    && !rawName.includes(String(row.key ?? "\0"))
-    && !rawName.includes(String(row.api_key ?? "\0"))
-    ? rawName.trim()
-    : null;
+  const groupName = sanitizeXingchiVendorGroupName(rawName, fullSecret(row.key) ?? fullSecret(row.api_key) ?? undefined);
   return { groupId, groupName };
 }
 
@@ -74,11 +61,12 @@ function parsePage(raw: unknown): ImportPage {
   const candidates = rows.map((rawRow): ImportCandidate => {
     if (!rawRow || typeof rawRow !== "object" || Array.isArray(rawRow)) throw new Error("Invalid vendor key");
     const row = rawRow as Record<string, unknown>;
-    if ((typeof row.id !== "string" || row.id.length === 0 || row.id.length > 128) && (typeof row.id !== "number" || !Number.isSafeInteger(row.id) || row.id <= 0)) throw new Error("Invalid vendor key identity");
+    const id = normalizeXingchiVendorId(row.id);
+    if (id === null) throw new Error("Invalid vendor key identity");
     const secret = fullSecret(row.key) ?? fullSecret(row.api_key);
     const name = typeof row.name === "string" && row.name.trim().length > 0 && row.name.length <= 100 && !/[\x00-\x1f\x7f]/.test(row.name) && !row.name.includes(String(row.key ?? "\0")) && !row.name.includes(String(row.api_key ?? "\0")) ? row.name.trim() : "Imported Xingchi key";
     const { groupId, groupName } = groupIdentity(row);
-    return { id: String(row.id), name, secret, groupId, groupName };
+    return { id, name, secret, groupId, groupName };
   });
   const page = container?.page;
   const pages = container?.pages;
@@ -162,22 +150,65 @@ export async function importXingchiKeys(deps: XingchiKeyCreationDependencies, te
     if (requested.keyIds.some((id) => !byId.has(id))) throw new ConsoleDomainError("invalid_key_selection", 400, "A selected key is no longer available. Refresh the list and select again.");
     const results: XingchiKeyImportResult[] = [];
     let imported = 0, duplicates = 0, unavailable = 0, failed = 0;
+    let metadataUpdated = false;
     for (const id of requested.keyIds) {
       const candidate = byId.get(id)!;
       const name = candidate.name;
       if (candidate.secret === null) { unavailable++; results.push({ name, status: "unavailable" }); continue; }
       try {
-        const account = await deps.providerAccounts.createAccount(tenantId, "xingchi", { label: name, credentialKind: "api_key", secret: candidate.secret, vendorSessionId: sessionId });
+        const input: CreateProviderAccountRequest = { label: name, credentialKind: "api_key", secret: candidate.secret, vendorSessionId: sessionId, ...candidateMetadata(candidate) };
+        const account = deps.providerAccounts.createXingchiKeyAccount
+          ? await deps.providerAccounts.createXingchiKeyAccount(tenantId, input)
+          : await deps.providerAccounts.createAccount(tenantId, "xingchi", input);
         try { await deps.auditRecorder?.record({ access, action: "xingchi_keys_imported", target: account.id, detail: { vendorSessionId: sessionId } }); }
         catch { /* A failed audit cannot undo a durable import. */ }
         imported++; results.push({ name, status: "imported" });
       } catch (error) {
-        if (error instanceof ConsoleDomainError && error.code === "provider_account_duplicate" && error.status === 409) { duplicates++; results.push({ name, status: "duplicate" }); }
+        if (error instanceof ConsoleDomainError && error.code === "provider_account_duplicate" && error.status === 409) {
+          try {
+            const reconciled = await deps.providerAccounts.reconcileXingchiKeyMetadata?.(tenantId, sessionId, { secret: candidate.secret, ...candidateMetadata(candidate) });
+            if (reconciled === "updated") metadataUpdated = true;
+            duplicates++; results.push({ name, status: "duplicate" });
+          } catch { failed++; results.push({ name, status: "failed" }); }
+        }
         else { failed++; results.push({ name, status: "failed" }); }
       }
     }
     let routingRefreshWarning = false;
-    if (imported > 0) { try { await deps.snapshotInvalidator?.invalidate(); } catch { routingRefreshWarning = true; } }
+    if (imported > 0 || metadataUpdated) { try { await deps.snapshotInvalidator?.invalidate(); } catch { routingRefreshWarning = true; } }
     return { imported, duplicates, unavailable, failed, results, ...(routingRefreshWarning ? { routingRefreshWarning: true } : {}) };
+  } finally { unlockXingchiSession(tenantId, sessionId); }
+}
+
+function candidateMetadata(candidate: ImportCandidate): XingchiKeyMetadata {
+  return { vendorKeyId: candidate.id, vendorGroupId: candidate.groupId, vendorGroupName: candidate.groupId === null ? null : candidate.groupName };
+}
+
+export interface XingchiKeyMetadataRefreshResult {
+  readonly updated: number;
+  readonly unmatched: number;
+  readonly unavailable: number;
+  readonly routingRefreshWarning?: boolean;
+}
+
+/** Explicit control-plane action only; never creates leaves or matches labels/emails. */
+export async function refreshXingchiKeyMetadata(deps: XingchiKeyCreationDependencies, tenantId: string, sessionId: string): Promise<XingchiKeyMetadataRefreshResult> {
+  if (!lockXingchiSession(tenantId, sessionId)) throw new ConsoleDomainError("import_busy", 409, "A session operation is already running");
+  try {
+    const candidates = await readCandidates(deps, tenantId, sessionId);
+    if (!deps.providerAccounts.reconcileXingchiKeyMetadata) throw new ConsoleDomainError("metadata_refresh_unavailable", 503, "Vendor metadata refresh is unavailable");
+    let updated = 0, unmatched = 0, unavailable = 0;
+    let routingRefreshWarning = false;
+    try {
+      for (const candidate of candidates) {
+        if (candidate.secret === null) { unavailable++; continue; }
+        const status = await deps.providerAccounts.reconcileXingchiKeyMetadata(tenantId, sessionId, { secret: candidate.secret, ...candidateMetadata(candidate) });
+        if (status === "updated") updated++;
+        else if (status === "unmatched") unmatched++;
+      }
+    } finally {
+      if (updated > 0) { try { await deps.snapshotInvalidator?.invalidate(); } catch { routingRefreshWarning = true; } }
+    }
+    return { updated, unmatched, unavailable, ...(routingRefreshWarning ? { routingRefreshWarning: true } : {}) };
   } finally { unlockXingchiSession(tenantId, sessionId); }
 }

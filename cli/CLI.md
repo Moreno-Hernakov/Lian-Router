@@ -13,6 +13,33 @@ binary, `migrations/`, `dist/dashboard/` that must be replaced together), and a
 local command channel the tray icon and terminal UI can call without a
 credential.
 
+## Remote Windows console (separate from the launcher)
+
+`cli/desktop/` is the Rust Windows-only portable client for an **existing VPS**.
+It neither imports the launcher nor starts its local control server or gateway.
+`src/target.rs` owns URL/config validation and exact-origin navigation policy;
+`src/window.rs` owns first-run connection setup, WebView2 credential-saving controls,
+and the native window lifecycle; `src/connect.html` is an embedded offline form.
+Remote content runs in a newly created view with no native IPC handler. Setup
+IPC is confined to the `about:blank` form, which is destroyed before navigation.
+The remote view disables password saving, autofill, extensions, devtools, browser
+context menus/accelerators, off-origin navigation, permissions, and popups. It
+does not weaken TLS or server cookie/CSRF rules. WebView2 owns a dedicated persistent
+profile under `%LOCALAPPDATA%\LianRouterConsole\WebView2`; the server determines
+login expiry and logout. No session or password enters `connection.json` or the
+system browser's profile. Close all windows and remove the WebView2 directory to
+clear app-local sessions.
+
+`bun run build:desktop` invokes locked Cargo release compilation and emits
+`dist/console-windows-x64/LianRouterConsole.exe` plus `SHA256SUMS`. Rust and the
+MSVC C++ toolchain/Windows SDK are build-time requirements only. The WebView2
+Evergreen Runtime is an explicit client prerequisite, not bundled Chromium.
+See the root README's **Existing VPS** section for install, first connection,
+session behavior, limitations, and local-only verification commands. This app
+is not part of the npm launcher or gateway/VPS release payload.
+
+
+
 ## Layout
 
 ```text

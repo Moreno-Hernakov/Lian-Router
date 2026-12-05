@@ -90,6 +90,14 @@ import {
   type ProviderRegistry,
 } from "../provider-registry";
 
+function isOpaqueProbeRefusal(error: unknown): error is GatewayError {
+  return error instanceof GatewayError && error.origin === "upstream" &&
+    error.status === 400 && error.code === "invalid_request" &&
+    error.details.providerCode === undefined && error.details.credentialEvidence !== true &&
+    error.details.clientPolicyDenial !== true && error.details.rateLimitScope === undefined &&
+    error.details.retryAfterMs === undefined;
+}
+
 /** Max models probed concurrently per batch (outside the sequential warm-up). */
 const PROBE_CONCURRENCY = 5;
 
@@ -766,7 +774,16 @@ export class ProviderProbingService {
     // restricted") otherwise reports a provider-wide fault while the rest of
     // the pool is healthy, and every repeated probe re-selects the same row.
     const attemptAccounts = account.accountIds.length > 0 ? account.accountIds : [undefined];
+    let accountAttempt = 0;
+    let streamedRetry = false;
+    let firstOpaqueFailure: {
+      error: GatewayError; events: CanonicalEvent[]; ttfbMs: number | undefined;
+      accountId: string | undefined; networkPoolId: string | undefined;
+      capturedRequest: CanonicalRequest; capture: ProviderExchangeCapture | undefined;
+    } | undefined;
     for (const attemptAccountId of attemptAccounts) {
+      accountAttempt += 1;
+      let accountStreamRetryUsed = false;
       accountId = attemptAccountId;
       dispatchError = undefined;
       // Prompt is per credential, and a failover attempt can land on a
@@ -833,7 +850,36 @@ export class ProviderProbingService {
             }
           };
           try {
-            await dispatchProbe(attemptRequest);
+            try {
+              await dispatchProbe(attemptRequest);
+            } catch (firstError) {
+              if (wireFamily !== "responses" || attemptRequest.stream ||
+                accountStreamRetryUsed || !isOpaqueProbeRefusal(firstError)) throw firstError;
+              // Xingchi accepted this same account/model over streaming Responses
+              // after refusing the non-stream shape. Recover before changing accounts.
+              accountStreamRetryUsed = true;
+              streamedRetry = true;
+              const firstCapture = { ...providerCapture };
+              events.length = 0;
+              ttfbMs = undefined;
+              probeSignal = AbortSignal.timeout(probeBudgetMs);
+              try {
+                await dispatchProbe({
+                  ...attemptRequest, stream: true,
+                  generation_controls: {
+                    ...attemptRequest.generation_controls,
+                    max_tokens: Math.min(attemptRequest.generation_controls.max_output_tokens ?? 32, 32),
+                    max_output_tokens: Math.min(attemptRequest.generation_controls.max_output_tokens ?? 32, 32),
+                  },
+                });
+                if (!hasMeaningfulOutput(events)) throw firstError;
+              } catch {
+                events.length = 0;
+                capturedRequest = attemptRequest;
+                Object.assign(providerCapture, firstCapture);
+                throw firstError;
+              }
+            }
             if (!hasMeaningfulOutput(events)) throw new Error("probe response content empty");
           } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
@@ -912,10 +958,26 @@ export class ProviderProbingService {
         upstreamStatusCode: attemptStatus,
       });
       if (dispatchError === undefined) break;
-      // Another account can only change an account-scoped outcome. A rejected
-      // request shape (400) is identical for every credential in the pool, so
-      // the probe reports it instead of burning the remaining attempts.
+      const opaqueUpstream400 = isOpaqueProbeRefusal(dispatchError);
+      // An opaque provider refusal does not establish a request-shape defect.
+      // Try one other eligible account, without changing normal retry policy.
+      if (opaqueUpstream400 && dispatchError instanceof GatewayError && firstOpaqueFailure === undefined) {
+        firstOpaqueFailure = {
+          error: dispatchError, events: [...events], ttfbMs, accountId, networkPoolId,
+          capturedRequest, capture: lastProviderCapture,
+        };
+        continue;
+      }
       if (!classifyUpstreamFailure(dispatchError).retryable) break;
+    }
+    if (dispatchError !== undefined && firstOpaqueFailure !== undefined) {
+      dispatchError = firstOpaqueFailure.error;
+      events.splice(0, events.length, ...firstOpaqueFailure.events);
+      ttfbMs = firstOpaqueFailure.ttfbMs;
+      accountId = firstOpaqueFailure.accountId;
+      networkPoolId = firstOpaqueFailure.networkPoolId;
+      capturedRequest = firstOpaqueFailure.capturedRequest;
+      lastProviderCapture = firstOpaqueFailure.capture;
     }
 
     const upstreamStatusCode =
@@ -1004,10 +1066,9 @@ export class ProviderProbingService {
     return {
       ...(accountId ? { accountId } : {}),
       ok,
-      // Reaching here means a completion was dispatched, so `ok` is the
-      // generation verdict. No `kind` on this path: its payload is what
-      // credential-keyed providers have always returned, and this route's
-      // callers read `ok` directly.
+      kind: ok ? "generated" : "refused",
+      accountAttempt,
+      streamedRetry,
       latencyMs,
       httpStatus,
       ...(code === undefined ? {} : { code }),

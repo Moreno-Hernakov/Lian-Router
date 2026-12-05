@@ -46,6 +46,7 @@ CREATE TABLE "provider_accounts" (
   "tenant_id" uuid,
   "label" text NOT NULL,
   "account_email" text,
+  "is_primary" boolean DEFAULT false NOT NULL,
   "credential_ciphertext" bytea,
   "credential_fingerprint" text,
   "credential_kind" "credential_kind" NOT NULL,

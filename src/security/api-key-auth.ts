@@ -21,6 +21,10 @@ export interface ApiKeyAuthorizationSnapshot {
   readonly admission_identity?: string;
   /** Null/undefined means unrestricted. Database returns array or Set; normalized to frozen array. */
   readonly provider_allowlist?: readonly string[] | ReadonlySet<string> | null | undefined;
+  /** Selected local leaf IDs; null/undefined is unrestricted, [] denies every account. */
+  readonly provider_account_allowlist?: readonly string[] | null | undefined;
+  /** Request-local Xingchi session preference; never changes provider-wide isPrimary. */
+  readonly primary_vendor_session_id?: string | null | undefined;
   readonly model_allowlist?: readonly string[] | ReadonlySet<string> | null | undefined;
   readonly model_denylist?: readonly string[] | ReadonlySet<string> | null | undefined;
   readonly rpm?: number | null | undefined;
@@ -53,6 +57,7 @@ function freezeList(
 
 export function freezeSnapshot(s: ApiKeyAuthorizationSnapshot): ApiKeyAuthorizationSnapshot {
   const provider_allowlist = freezeList(s.provider_allowlist);
+  const provider_account_allowlist = freezeList(s.provider_account_allowlist);
   const model_allowlist = freezeList(s.model_allowlist);
   const model_denylist = freezeList(s.model_denylist);
 
@@ -65,6 +70,8 @@ export function freezeSnapshot(s: ApiKeyAuthorizationSnapshot): ApiKeyAuthorizat
     tenant_id,
     admission_identity,
     provider_allowlist,
+    provider_account_allowlist,
+    primary_vendor_session_id: s.primary_vendor_session_id ?? null,
     model_allowlist,
     model_denylist,
     rpm: s.rpm ?? s.rpm_limit ?? null,
@@ -84,6 +91,8 @@ export function createAuthorizationSnapshot(input: {
   readonly tenant_id: string;
   readonly admission_identity?: string;
   readonly provider_allowlist?: readonly string[] | ReadonlySet<string> | null;
+  readonly provider_account_allowlist?: readonly string[] | null;
+  readonly primary_vendor_session_id?: string | null;
   readonly model_allowlist?: readonly string[] | ReadonlySet<string> | null;
   readonly model_denylist?: readonly string[] | ReadonlySet<string> | null;
   readonly rpm?: number | null;
@@ -99,6 +108,12 @@ export function createAuthorizationSnapshot(input: {
   return freezeSnapshot({
     api_key_id: input.api_key_id,
     tenant_id: input.tenant_id,
+    ...(input.provider_account_allowlist !== undefined
+      ? { provider_account_allowlist: input.provider_account_allowlist }
+      : {}),
+    ...(input.primary_vendor_session_id !== undefined
+      ? { primary_vendor_session_id: input.primary_vendor_session_id }
+      : {}),
     ...(input.provider_allowlist !== undefined && input.provider_allowlist !== null
       ? { provider_allowlist: input.provider_allowlist as readonly string[] }
       : {}),
@@ -205,6 +220,36 @@ export function isProviderAllowed(
   return listIncludes(allowlist, targetProvider);
 }
 
+/** Shared pre-credential boundary for planning and every dispatch attempt. */
+export function isProviderAccountAllowed(
+  snapshot: ApiKeyAuthorizationSnapshot,
+  candidate: {
+    readonly provider_id: string;
+    readonly provider_account_id?: string;
+    readonly requires_account?: boolean;
+    readonly tenant_id?: string | null;
+    readonly account_model_known?: boolean;
+    readonly vendor_session_id?: string | null;
+    readonly vendor_key_id?: string | null;
+    readonly vendor_group_id?: string | null;
+    readonly vendor_session_valid?: boolean;
+  },
+): boolean {
+  const selected = snapshot.provider_account_allowlist;
+  if (selected == null) return true;
+  if (candidate.requires_account === false ||
+      candidate.provider_account_id === undefined ||
+      !selected.includes(candidate.provider_account_id) ||
+      candidate.account_model_known !== true ||
+      (candidate.tenant_id != null && candidate.tenant_id !== snapshot.tenant_id)) return false;
+  if (candidate.provider_id !== "xingchi") return true;
+  return candidate.tenant_id === snapshot.tenant_id &&
+    candidate.vendor_session_valid === true &&
+    typeof candidate.vendor_session_id === "string" && candidate.vendor_session_id.trim().length > 0 &&
+    typeof candidate.vendor_key_id === "string" && candidate.vendor_key_id.trim().length > 0 &&
+    typeof candidate.vendor_group_id === "string" && candidate.vendor_group_id.trim().length > 0;
+}
+
 export function getAdmissionIdentity(snapshot: ApiKeyAuthorizationSnapshot): string {
   return snapshot.admission_identity ?? snapshot.api_key_id;
 }
@@ -261,6 +306,12 @@ export async function resolveApiKeyAuthorization(
     api_key_id: row.id,
     tenant_id: row.tenantId,
     ...(row.providerAllowlist ? { provider_allowlist: row.providerAllowlist as string[] } : {}),
+    ...(row.providerAccountAllowlist !== undefined
+      ? { provider_account_allowlist: row.providerAccountAllowlist }
+      : {}),
+    ...(row.primaryVendorSessionId !== undefined
+      ? { primary_vendor_session_id: row.primaryVendorSessionId }
+      : {}),
     ...(row.modelAllowlist ? { model_allowlist: row.modelAllowlist as string[] } : {}),
     ...(row.modelDenylist ? { model_denylist: row.modelDenylist as string[] } : {}),
     ...(row.requestsPerMinute != null ? { rpm: row.requestsPerMinute } : {}),

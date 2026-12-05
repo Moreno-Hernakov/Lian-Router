@@ -104,6 +104,9 @@ export const queryKeys = {
   },
   apiKeys: {
     all: ["console", "api-keys"] as const,
+    accountOptionsAll: ["console", "api-keys", "account-options"] as const,
+    accountOptions: (keyId?: string, providerIds: readonly string[] = []) =>
+      ["console", "api-keys", "account-options", keyId ?? "create", [...new Set(providerIds)].sort()] as const,
     sharedKeys: (keyId: string) => ["console", "api-keys", keyId, "shared-keys"] as const,
     sharedKeyActivity: (parentKeyId: string, childKeyId: string) =>
       ["console", "api-keys", parentKeyId, "shared-keys", childKeyId, "activity"] as const,

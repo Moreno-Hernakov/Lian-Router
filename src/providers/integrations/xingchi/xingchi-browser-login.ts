@@ -150,7 +150,7 @@ interface CdpMessage {
 }
 
 /** Minimal CDP client: one socket, one outstanding-id map, no event handling. */
-class Cdp {
+export class Cdp {
   private readonly pending = new Map<
     number,
     { readonly resolve: (value: unknown) => void; readonly reject: (error: Error) => void }
@@ -212,17 +212,23 @@ class Cdp {
       this.pending.delete(id);
       reject(new Error(`CDP ${method} timeout`));
     }, timeoutMs);
-    this.pending.set(id, {
-      resolve: (value) => {
+    const waiter = {
+      resolve: (value: unknown) => {
         clearTimeout(timer);
         resolve(value);
       },
-      reject: (error) => {
+      reject: (error: Error) => {
         clearTimeout(timer);
         reject(error);
       },
-    });
-    this.socket.send(JSON.stringify({ id, method, params }));
+    };
+    this.pending.set(id, waiter);
+    try {
+      this.socket.send(JSON.stringify({ id, method, params }));
+    } catch (error) {
+      this.pending.delete(id);
+      waiter.reject(error instanceof Error ? error : new Error(String(error)));
+    }
     return promise;
   }
 

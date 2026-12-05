@@ -7,7 +7,7 @@ import type { XingchiKeyCreationMode, XingchiRegistrationRequest } from "./xingc
 import type { ConsoleAccessResolver } from "../auth/access";
 import type { AuditRecorder } from "../auth/service";
 import type { AccessDecision } from "../../security/access-control";
-import type { ProviderAccountResponse, ProviderCatalogStore } from "../providers/catalog/contracts";
+import { normalizeXingchiVendorId, sanitizeXingchiVendorGroupName, type CreateProviderAccountRequest, type ProviderAccountResponse, type ProviderCatalogStore } from "../providers/catalog/contracts";
 import { validateAccessToken } from "../../providers/integrations/xingchi/xingchi-link";
 import { startManualBrowserLogin, type XingchiManualBrowserSession } from "../../providers/integrations/xingchi/xingchi-browser-login";
 import type { XingchiVendorSessionResponse, XingchiVendorSessionStore } from "../../providers/integrations/xingchi/xingchi-vendor-session-store";
@@ -41,7 +41,7 @@ export interface XingchiKeyCreationDependencies {
     }): Promise<{ cancel(): Promise<void> }>;
   };
   readonly fetcher?: typeof fetch;
-  readonly providerAccounts: Pick<ProviderCatalogStore, "createAccount">;
+  readonly providerAccounts: Pick<ProviderCatalogStore, "createAccount" | "createXingchiKeyAccount" | "reconcileXingchiKeyMetadata">;
   readonly vendorSessions: XingchiVendorSessionStore;
   readonly providerCatalog?: Pick<ProviderCatalogStore, "get">;
   readonly auditRecorder?: Pick<AuditRecorder, "record">;
@@ -154,10 +154,10 @@ function parseGroups(value: unknown): XingchiKeyCreationGroup[] {
   return value.flatMap((entry): XingchiKeyCreationGroup[] => {
     if (!entry || typeof entry !== "object") return [];
     const item = entry as Record<string, unknown>;
-    if ((typeof item.id !== "string" && typeof item.id !== "number") || (typeof item.id === "number" && !Number.isSafeInteger(item.id)) || typeof item.name !== "string" || typeof item.platform !== "string") return [];
-    if (String(item.id).length === 0 || String(item.id).length > 128 || (typeof item.id === "number" && item.id <= 0)) return [];
+    const id = normalizeXingchiVendorId(item.id);
+    if (id === null || typeof item.name !== "string" || typeof item.platform !== "string") return [];
     const rate = item.rate_multiplier ?? item.rateMultiplier;
-    return [{ id: String(item.id), name: item.name, platform: item.platform, rateMultiplier: typeof rate === "number" && Number.isFinite(rate) ? rate : 1 }];
+    return [{ id, name: sanitizeXingchiVendorGroupName(item.name) ?? "", platform: item.platform, rateMultiplier: typeof rate === "number" && Number.isFinite(rate) ? rate : 1 }];
   });
 }
 function optionsFor(groups: readonly XingchiKeyCreationGroup[]): XingchiKeyCreationOptions {
@@ -333,7 +333,7 @@ async function createKey(deps: XingchiKeyCreationDependencies, flow: Flow, reque
     if (response.ok) result = unwrap(await response.json());
   } catch { result = undefined; }
   const key = result && typeof result === "object" ? result as Record<string, unknown> : undefined;
-  const keyId = typeof key?.id === "string" || typeof key?.id === "number" ? String(key.id) : undefined;
+  const keyId = normalizeXingchiVendorId(key?.id);
   const rawKey = typeof key?.key === "string" ? key.key : typeof key?.api_key === "string" ? key.api_key : undefined;
   if (!response?.ok || !keyId || !rawKey) {
     const revoked = await reconcileAndRevoke(fetcher, token, request.name.trim(), baselineIds);
@@ -353,7 +353,11 @@ async function createKey(deps: XingchiKeyCreationDependencies, flow: Flow, reque
   }
   let account: ProviderAccountResponse;
   try {
-    account = await deps.providerAccounts.createAccount(flow.owner.tenantId, "xingchi", { label: request.name.trim(), credentialKind: "api_key", secret: rawKey, vendorSessionId: flow.session!.vendorSessionId });
+    const input: CreateProviderAccountRequest = { label: request.name.trim(), credentialKind: "api_key", secret: rawKey, vendorSessionId: flow.session!.vendorSessionId,
+      vendorKeyId: keyId, vendorGroupId: group.id, vendorGroupName: sanitizeXingchiVendorGroupName(group.name, rawKey) };
+    account = deps.providerAccounts.createXingchiKeyAccount
+      ? await deps.providerAccounts.createXingchiKeyAccount(flow.owner.tenantId, input)
+      : await deps.providerAccounts.createAccount(flow.owner.tenantId, "xingchi", input);
   } catch {
     const revoked = await revokeKey(fetcher, token, keyId);
     fail(flow, "account_save_failed", revoked ? "The key could not be saved locally; the vendor key was revoked." : "The key could not be saved and could not be revoked; contact support before retrying.");
@@ -410,6 +414,7 @@ export function createXingchiKeyCreationRoutes(deps: XingchiKeyCreationDependenc
       try {
         const deleted = await deps.vendorSessions.delete(owner.tenantId, params.sessionId);
         if (!deleted) throw new ConsoleDomainError("vendor_session_not_found", 404, "Vendor session not found");
+        await deps.snapshotInvalidator?.invalidate();
         return { sessionId: params.sessionId, status: "deleted" };
       } finally { unlockXingchiSession(owner.tenantId, params.sessionId); }
     } catch (error) { return jsonError(error, set); }

@@ -16,6 +16,10 @@ import { hashShareToken, type ShareLinkStore, type ShareApiKeyRow } from "../../
 import type { ShareIpBlockStore } from "../../persistence/share-block-store";
 import type { ShareActivityPort } from "./share-usage";
 import { resolveEffectivePublicBaseUrl } from "../../runtime/public-base-url";
+import { createDatabaseSnapshotBuilder } from "../../transport/routing/route-catalog";
+import { RoutingEngine } from "../../transport/routing/router";
+import type { RouteSnapshot } from "../../transport/routing/route-model";
+import { GatewayError } from "../../transport/gateway-error";
 
 /** Minimum accepted token length; generated tokens are 43 base64url chars. */
 const MIN_TOKEN_LENGTH = 20;
@@ -106,6 +110,21 @@ function modelVision(modalities: unknown): boolean {
   return Array.isArray(input) && input.includes("image");
 }
 
+/** Public projection uses the same alias/combo, tenant and account gates as dispatch. */
+export async function filterShareModelsForAccountPolicy(slugs: readonly string[], routes: RouteSnapshot, policy: ApiKeyAuthorizationSnapshot): Promise<string[]> {
+  const engine = new RoutingEngine();
+  const allowed: string[] = [];
+  for (const slug of slugs) {
+    try {
+      const plan = await engine.plan(slug, routes, policy.tenant_id, undefined, false, policy);
+      if (plan.candidates.some(candidate => isProviderAllowed(policy, candidate.provider_id) && isModelAllowed(policy, candidate.model_id, candidate.provider_id, slug))) allowed.push(slug);
+    } catch (error) {
+      if (!(error instanceof GatewayError)) throw error;
+    }
+  }
+  return allowed;
+}
+
 /** Resolves the models a share recipient may use and their display metadata. */
 async function modelsForShare(db: LianRouterDatabase, row: ShareApiKeyRow): Promise<ShareModelAccess[]> {
   const snapshot: ApiKeyAuthorizationSnapshot = {
@@ -114,6 +133,8 @@ async function modelsForShare(db: LianRouterDatabase, row: ShareApiKeyRow): Prom
     provider_allowlist: row.providerAllowlist,
     model_allowlist: row.modelAllowlist,
     model_denylist: row.modelDenylist,
+    provider_account_allowlist: row.providerAccountAllowlist ?? null,
+    primary_vendor_session_id: row.primaryVendorSessionId ?? null,
   };
   const providerScope = or(isNull(providers.tenantId), eq(providers.tenantId, row.tenantId));
   const rows = await db
@@ -141,12 +162,17 @@ async function modelsForShare(db: LianRouterDatabase, row: ShareApiKeyRow): Prom
   for (const slug of candidates) {
     const providerId = providerOf(slug);
     const modelId = providerId === "" ? slug : slug.slice(providerId.length + 1);
-    if (!isProviderAllowed(snapshot, providerId)) continue;
+    if (providerId && !isProviderAllowed(snapshot, providerId)) continue;
     if (!isModelAllowed(snapshot, modelId, providerId || undefined, slug)) continue;
     if (!modelPrefixAllows(row.modelPrefix, providerId, modelId)) continue;
     allowed.add(slug);
   }
-  return [...allowed]
+  let visible = [...allowed];
+  if (row.providerAccountAllowlist != null) {
+    const built = await createDatabaseSnapshotBuilder(db, row.tenantId)();
+    visible = await filterShareModelsForAccountPolicy(visible, { ...built, revision: 0, created_at: built.created_at ?? Date.now() }, snapshot);
+  }
+  return visible
     .sort((left, right) => left.localeCompare(right))
     .map((slug) => {
       const requestedProvider = providerOf(slug);

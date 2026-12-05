@@ -1,5 +1,47 @@
 # Changelog
 
+## 2.4.24
+
+### Xingchi is a bundled provider again
+
+2.4.22 shipped Xingchi as a bundled provider from a branch that was never
+merged, so 2.4.23 and every install made from it carry the adapter, the model
+discovery, the vendor-session migration and the whole console surface — but no
+catalog row. `BUNDLED_PROVIDER_IDS` did not contain `xingchi`, so
+`seedBundledProviders()` never wrote it, and a fresh install showed every
+provider except the one this fork exists for. The dashboard worked around it
+with `PROMOTED_CUSTOM_IDS`, which only helps when a row already exists.
+
+`xingchi` is back in the bundled metadata table with `https://api.xingchiapi.com`
+as its base and Responses as its default wire family, and its capability moved
+out of the hand-registered block into `PROVIDER_CAPABILITIES`, so the bundled
+seed materializes it on a fresh database and `isBundledProviderId("xingchi")`
+answers true again. The adapter is unchanged: bearer auth, `omp` client identity
+(the vendor answers `403 Unsupported client` to a bare SDK shape), credential-
+scoped `/models` discovery, and the 100-assistant-turn fold.
+
+The base URL is the bare origin, not `/v1`. The catalog projection strips a base
+path an endpoint already repeats, so a `/v1` base would leave every row on
+`/responses` and dispatch it at the origin root. The endpoint map is declared
+once in the capability (for the probe layer) and once in the adapter spec (for
+dispatch), and `endpoint-map-parity.test.ts` now guards the pair.
+
+### Upgrading an install that created Xingchi by hand
+
+`0037_xingchi_bundled_provider.sql` promotes an existing `xingchi` row in place
+before the bundled seed runs, because a custom row with a `base_url` would
+otherwise make `registerByokProviders` throw at boot (`BYOK provider ID collides
+with a built-in`). The migration clears only the parent's scope, base URL and
+routing defaults, and strips the two compatibility keys that were written
+against the old base (`endpoint_paths_by_wire_family`, `model_wire_families`).
+Accounts, credentials, health, discovered models, disabled-model flags and
+routing settings are untouched — a global provider does not make its
+tenant-owned accounts global.
+
+Three states fail with an explicit instruction instead of being rewritten: a
+case-variant legacy ID, a base URL that is not the vendor's, and a tenant-owned
+parent whose accounts or routing settings carry a NULL tenant.
+
 ## 2.4.23
 
 ### Xingchi import grouping, scoped login actions, and a faster probe
@@ -24,6 +66,57 @@
   `404 type:"model_not_found"` fails over to an account that lists the model.
 
 ## Unreleased
+
+#### Streamed Responses probe recovery
+
+Opaque non-stream Responses refusals get one bounded same-account streaming retry
+before account fallback; the result reports `streamedRetry`.
+
+
+#### Bounded probe account fallback
+
+Model probes try one additional eligible account after an opaque upstream 400,
+without changing structured-error or existing quota retry policy. Results report
+the account attempt number; unsuccessful fallback preserves the first refusal.
+
+#### Xingchi browser CDP send failures
+
+A synchronous DevTools Protocol send failure now rejects its command promise
+after removing the pending request, so a later socket close cannot surface an
+orphan rejection and terminate the gateway.
+
+
+#### Windows client for an existing VPS console
+
+Adds a portable Rust/Wry + WebView2 console app, separate from the Bun local
+gateway launcher/tray/TUI. An offline connection screen saves only a validated
+server address, with HTTPS required except for loopback tunnels. The remote
+dashboard has no native bridge; WebView2 manages the normal server-cookie session
+in a dedicated app profile, with password saving disabled and exact-origin navigation.
+`build:desktop` produces a Windows x64 executable and checksum without bundling
+Electron, Bun, a gateway, or a fixed browser runtime. The README documents runtime
+prerequisites, limitations, configuration, and local-only checks.
+
+### Provider/model-scoped account selection
+
+The API-key Create/Edit form uses an accessible additive provider dropdown instead
+of comma input. Account reads and cards follow the explicit provider selection and
+trusted provider-owned model catalog identities: selecting only
+`xingchi/gpt-6.1-sol` reads only Xingchi accounts without changing saved permissions.
+Conflicts stop account loading rather than widening an empty intersection; unknown
+or ambiguous routing names need an explicit provider. Hidden saved selections have
+an anonymous warning and explicit removal action. Clearing filters restores the
+unrestricted roster.
+
+### Account-bound API keys and share templates
+
+Keys can restrict upstream leaf accounts and prefer one selected Xingchi vendor account.
+Xingchi selections require verified vendor-key/group metadata and distinct groups within
+each login; explicit metadata refresh reconciles legacy leaves by credential fingerprint.
+Routing and retries remain inside the selection, public share model lists reflect selected
+coverage, and template edits affect future children only. Legacy unrestricted keys retain
+their existing routing. Additive migration 0036 introduces nullable policy/metadata columns.
+
 
 ### Xingchi redemption and Dedicated balance separation
 

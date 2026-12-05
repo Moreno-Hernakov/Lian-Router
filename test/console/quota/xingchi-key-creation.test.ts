@@ -50,6 +50,7 @@ function harness(overrides: Partial<XingchiKeyCreationDependencies> = {}) {
       createAccount: async (_tenantId, _providerId, input) => {
         expect(input.secret).toBe("raw-generated-key");
         expect(input.vendorSessionId).toBe("vendor-session");
+        expect(input).toMatchObject({ vendorKeyId: "vendor-key-id", vendorGroupId: "group-1", vendorGroupName: "Claude" });
         return account;
       },
     },
@@ -312,4 +313,27 @@ test("foreign reconnect never launches browser and pending reconnect blocks loca
  await app.handle(flowRequest("",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({mode:"reconnect",vendorSessionId:"identity-a"})}));
  await new Promise(resolve=>setTimeout(resolve,1));expect(launches).toBe(1);
  const response=await app.handle(new Request("http://localhost/quota/xingchi-vendor-sessions/identity-a",{method:"DELETE"}));expect(response.status).toBe(409);expect(deletes).toBe(0);
+});
+
+
+test("official creation uses the internal metadata persistence boundary when available", async () => {
+  let saved: unknown;
+  const { app } = harness({ providerAccounts: {
+    createAccount: async () => { throw new Error("public account path forbidden"); },
+    createXingchiKeyAccount: async (_tenant, input) => { saved = input; return account; },
+  } });
+  const id = await startReady(app);
+  const response = await app.handle(postKey(id));
+  expect(response.status).toBe(200);
+  expect(saved).toMatchObject({ vendorSessionId: "vendor-session", vendorKeyId: "vendor-key-id", vendorGroupId: "group-1", vendorGroupName: "Claude" });
+});
+
+test("deleting a vendor session invalidates cached restricted routing evidence", async () => {
+  let invalidations = 0;
+  const { app } = harness({
+    vendorSessions: { delete: async () => true } as unknown as XingchiKeyCreationDependencies["vendorSessions"],
+    snapshotInvalidator: { invalidate: async () => ++invalidations },
+  });
+  expect((await app.handle(new Request("http://localhost/quota/xingchi-vendor-sessions/session-delete", { method: "DELETE" }))).status).toBe(200);
+  expect(invalidations).toBe(1);
 });

@@ -23,7 +23,7 @@ export interface XingchiVendorKeyCandidate {
   readonly id: string;
   readonly name: string;
   readonly importable: boolean;
-  /** Display-only vendor group identity; null when the vendor omits it. Never used as an ID. */
+  /** Canonical official vendor group ID; null when missing, malformed, or conflicting. */
   readonly groupId?: string | null;
   /** Display-only vendor group label (e.g. "openAI"); null when absent or unsafe. */
   readonly groupName?: string | null;

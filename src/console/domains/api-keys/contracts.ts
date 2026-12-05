@@ -15,6 +15,8 @@ import { ConsoleDomainError } from "../../shared/errors";
 import type { ConsoleAccessResolver } from "../../auth/access";
 import type { ApiKeyAdmissionService } from "../../../security/admission";
 import type { NetworkPoolStore } from "../../routing/pools/contracts";
+import type { ApiKeyAccountOptions, AccountMetadataRefreshResult } from "./account-policy";
+export type { ApiKeyAccountOption, ApiKeyVendorAccountOption, ApiKeyAccountOptionsResponse, AccountMetadataRefreshResult } from "./account-policy";
 export type {
   SharedKeySummary,
   SharedKeyActivityDetail,
@@ -35,6 +37,8 @@ export interface CreateApiKeyRequest {
   maxConcurrentRequests?: number | null;
   modelPrefix?: string;
   providerAllowlist?: readonly string[];
+  providerAccountAllowlist?: readonly string[] | null;
+  primaryVendorSessionId?: string | null;
   modelAllowlist?: readonly string[];
   modelDenylist?: readonly string[];
   /**
@@ -69,6 +73,8 @@ export interface ApiKeyResponse {
   readonly lifetimeTokenBudget?: number;
   readonly modelPrefix?: string;
   readonly providerAllowlist?: readonly string[];
+  readonly providerAccountAllowlist?: readonly string[] | null;
+  readonly primaryVendorSessionId?: string | null;
   readonly modelAllowlist?: readonly string[];
   readonly modelDenylist?: readonly string[];
   /**
@@ -126,6 +132,8 @@ export interface ApiKeyConfig {
   readonly shareStore?: ShareLinkStore;
   readonly shareActivity?: ShareActivityPort;
   readonly admissionService: Pick<ApiKeyAdmissionService, "purgeKey">;
+  readonly accountOptions?: ApiKeyAccountOptions;
+  readonly refreshAccountMetadata?: (tenantId: string, vendorSessionId: string) => Promise<AccountMetadataRefreshResult>;
   /**
    * Tenant-scoped pool read, used only to validate an egress binding on write.
    *
@@ -215,6 +223,10 @@ export function validateApiKeyRequest(request: CreateApiKeyRequest): readonly Ac
   finitePositive(request.monthlyTokenLimit, "monthlyTokenLimit");
   finitePositive(request.lifetimeTokenBudget, "lifetimeTokenBudget");
   finitePositive(request.maxConcurrentRequests, "maxConcurrentRequests");
+  if (request.providerAccountAllowlist != null && (!Array.isArray(request.providerAccountAllowlist) || request.providerAccountAllowlist.length > 10_000 || request.providerAccountAllowlist.some(id => typeof id !== "string" || id.length === 0 || id.length > 128)))
+    throw new ConsoleDomainError("invalid_account_selection", 400, "Choose valid account IDs");
+  if (request.primaryVendorSessionId != null && (typeof request.primaryVendorSessionId !== "string" || request.primaryVendorSessionId.length === 0 || request.primaryVendorSessionId.length > 128))
+    throw new ConsoleDomainError("invalid_primary_account", 400, "Choose a valid primary vendor account");
   if (
     request.modelPrefix !== undefined &&
     (typeof request.modelPrefix !== "string" || request.modelPrefix.trim().length === 0)
@@ -326,6 +338,8 @@ export function sanitizeApiKeyResponse(record: ApiKeyRecord): ApiKeyResponse {
     ...(record.maxConcurrentRequests === undefined ? {} : { maxConcurrentRequests: record.maxConcurrentRequests }),
     ...(record.modelPrefix === undefined ? {} : { modelPrefix: record.modelPrefix }),
     ...(record.providerAllowlist === undefined ? {} : { providerAllowlist: record.providerAllowlist }),
+    providerAccountAllowlist: record.providerAccountAllowlist ?? null,
+    primaryVendorSessionId: record.primaryVendorSessionId ?? null,
     ...(record.modelAllowlist === undefined ? {} : { modelAllowlist: record.modelAllowlist }),
     ...(record.modelDenylist === undefined ? {} : { modelDenylist: record.modelDenylist }),
     ...(record.networkPoolId === undefined ? {} : { networkPoolId: record.networkPoolId }),

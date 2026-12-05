@@ -335,6 +335,68 @@ Useful endpoints:
 
 ## Desktop launcher
 
+### Existing VPS: Windows app without a browser window
+
+Use **LianRouterConsole.exe** for an existing remote deployment. It is a thin
+Rust/Wry + Windows WebView2 client, not the gateway or the local launcher below.
+It does not start PostgreSQL, Redis, a gateway, Bun, Electron, or a separate
+browser window. WebView2 still runs its own renderer processes; this is not a
+promise of zero browser-engine memory use.
+
+Build on Windows x64 with Rust's MSVC toolchain, Visual Studio C++ Build Tools
+and Windows SDK installed:
+
+```bash
+bun run build:desktop
+```
+
+Copy `dist/console-windows-x64/LianRouterConsole.exe` to a folder in your Windows
+account and double-click it (portable install, no administrator required). The
+build also writes `SHA256SUMS`. End users need neither Bun nor Rust. They do need
+the [Evergreen WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/consumer/);
+the app shows an installation/update instruction if it cannot create a safe
+WebView. No runtime installer is downloaded or executed automatically.
+
+Enter **your deployment's** HTTPS origin or `/console/` URL on the connection
+screen, then sign in on the server's own page. No VPS address or login is bundled.
+Only the validated address is saved to
+`%LOCALAPPDATA%\LianRouterConsole\connection.json`. The connection screen appears
+on each launch, prefilled with the last address; edit it to switch servers. Delete
+that file to forget it. HTTP is refused except for loopback (for an existing SSH
+tunnel); reverse-proxy path prefixes are not supported. The title bar identifies
+the configured server. Normal TLS validation is retained, with no certificate
+bypass.
+
+WebView2 manages the normal console login in a **dedicated persistent profile**
+under `%LOCALAPPDATA%\LianRouterConsole\WebView2`, separate from Edge/Chrome.
+Server cookie expiry/logout rules remain authoritative; closing the app does not
+force a logout. No passwords are collected by native code, and password saving
+and form autofill are disabled. This is convenient on a personal Windows account;
+on a shared PC, log out before closing. To clear all local sessions, close every
+app window and delete that WebView2 directory. Explicitly saved downloads remain.
+Remote pages receive no native IPC bridge, extensions, developer tools, arbitrary
+permissions, external navigation, or popup windows. Off-origin OAuth popups and
+external links are intentionally blocked rather than opening a browser; use the
+console's in-page/manual credential flow where available. This restriction does
+not modify server-side provider browser automation. No real VPS is contacted by
+the build or focused tests.
+
+The existing `build:cli --compile`, tray, and TUI are **local gateway management**,
+not a remote VPS console: Web UI opens the system browser; the TUI reads local
+supervisor state/logs, not the full remote dashboard. Compiling them with Bun does
+not change that. The Rust app reuses the server-hosted dashboard and shared Windows
+runtime rather than bundling another JS runtime or reimplementing the console.
+
+Focused verification (no production endpoint or credentials):
+
+```bash
+cargo test --manifest-path cli/desktop/Cargo.toml --locked --lib
+bun run scripts/ops-desktop-smoke.mjs
+```
+
+### Local gateway launcher
+
+
 The gateway also ships as a global command. Install it once and `lianrouter`
 starts the gateway, opens the console, or hands it to the tray:
 

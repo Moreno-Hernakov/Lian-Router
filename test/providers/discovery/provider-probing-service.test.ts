@@ -13,7 +13,7 @@ import { selectProbeAccount } from "../../../src/providers/discovery/probe-phase
 import { CLINE_MODELS } from "../../../src/providers/integrations/cline/cline";
 import { createDefaultProviderRegistry } from "../../../src/providers/default-registry";
 import { defineModel } from "../../../src/providers/model-definition";
-import { ProviderRegistry, parseCustomProviderId } from "../../../src/providers/provider-registry";
+import { ProviderRegistry, parseCustomProviderId, parseProviderId } from "../../../src/providers/provider-registry";
 import { seedBundledModels } from "../../../src/providers/operations/provider-catalog-seeder";
 import { dbDescribe } from "../../helpers/db-gate";
 import { NetworkPoolSelector } from "../../../src/network/pool/selector";
@@ -62,6 +62,103 @@ function probingService(db: unknown, overrides: Record<string, unknown> = {}) {
     ...overrides,
   });
 }
+
+describe("probe opaque upstream account refusal", () => {
+  async function run(failures: readonly (GatewayError | undefined)[], accountCount = 3, wireFamily: "chat" | "responses" = "chat") {
+    const accounts = Array.from({ length: accountCount }, (_, index) => ({
+      id: `account-${index}`, tenantId: "tenant-1", providerId: "xingchi",
+      status: "active", cooldownUntil: null, credentialKind: "api_key",
+      credentialCiphertext: encryptCredential(`synthetic-${index}`),
+      modelCatalog: [{ modelId: "gpt-6.1-sol" }], consecutiveFailures: 0,
+    }));
+    let credentialIndex = 0;
+    const attempted: string[] = [];
+    const streams: boolean[] = [];
+    const db = {
+      select: (columns?: Record<string, unknown>) => ({ from: (table: unknown) => ({
+        where: () => {
+          const rows = table === providers
+            ? [{ requiresAccount: true, baseUrl: null, wireFamilyDefault: "chat", compatibilityProfile: null }]
+            : table === providerAccounts ? accounts : [];
+          return Object.assign(Promise.resolve(rows), { limit: async () =>
+            table === providerAccounts
+              ? columns && "systemPrompt" in columns ? [{ systemPrompt: null }] : [accounts[credentialIndex++]]
+              : rows });
+        },
+      }) }),
+      update: () => ({ set: () => ({ where: async () => [] }) }),
+      insert: () => ({ values: async () => [] }),
+    };
+    const registry = new ProviderRegistry();
+    registry.register({ provider_id: parseProviderId("xingchi"), load: async () => ({
+      provider_id: parseProviderId("xingchi"),
+      async *dispatch(_request, _target, context) {
+        attempted.push(context.credential.account_id ?? "none");
+        streams.push(_request.stream);
+        const failure = failures[attempted.length - 1];
+        if (failure) throw failure;
+        yield { type: "content_delta", sequence_number: 1, content: { kind: "text", text: "ok" } };
+        yield { type: "terminal", sequence_number: 2, state: "complete", stop_reason: "stop" };
+      },
+    }) });
+    const probing = probingService(db, { providerRegistry: registry });
+    const result = await probing.probeModel("tenant-1", "xingchi", { modelId: "gpt-6.1-sol", wireFamily });
+    return { result, attempted, streams };
+  }
+  const opaque = (message = "opaque first") => new GatewayError("invalid_request", 400, message, {}, "upstream");
+
+  test("opaque upstream 400 reaches the second account and reports its attempt", async () => {
+    const { result, attempted } = await run([opaque(), undefined]);
+    expect(result).toMatchObject({ ok: true, kind: "generated", accountAttempt: 2 });
+    expect(attempted).toEqual(["account-0", "account-1"]);
+  });
+  test("quota keeps the existing account failover", async () => {
+    const { result, attempted } = await run([new GatewayError("quota_exceeded", 429, "quota", {}, "upstream"), undefined]);
+    expect(result.ok).toBe(true);
+    expect(attempted).toHaveLength(2);
+  });
+  test("structured upstream 400 does not gain an account retry", async () => {
+    const { result, attempted } = await run([new GatewayError("invalid_request", 400, "shape", { providerCode: "unsupported_parameter" }, "upstream")]);
+    expect(result.ok).toBe(false);
+    expect(attempted).toHaveLength(1);
+  });
+  test("two opaque refusals preserve the first failure and never sweep further accounts", async () => {
+    const { result, attempted } = await run([opaque(), opaque("opaque second"), undefined], 20);
+    expect(result).toMatchObject({ ok: false, kind: "refused", code: "invalid_request", httpStatus: 400 });
+    expect(result.error).toContain("opaque first");
+    expect(result.error).not.toContain("opaque second");
+    expect(attempted).toEqual(["account-0", "account-1"]);
+  });
+  test("opaque non-stream Responses refusal retries streaming on the same account", async () => {
+    const { result, attempted, streams } = await run([opaque(), undefined], 1, "responses");
+    expect(result).toMatchObject({ ok: true, kind: "generated", accountAttempt: 1, streamedRetry: true });
+    expect(attempted).toEqual(["account-0", "account-0"]);
+    expect(streams).toEqual([false, true]);
+  });
+  test("streamed refusal preserves the first error with no second streaming retry", async () => {
+    const { result, streams } = await run([opaque(), opaque("stream refused")], 1, "responses");
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain("opaque first");
+    expect(streams).toEqual([false, true]);
+  });
+  test("nonopaque Responses failures do not gain streamed retries", async () => {
+    for (const failure of [
+      new GatewayError("quota_exceeded", 429, "quota", {}, "upstream"),
+      new GatewayError("authentication_failed", 401, "auth", {}, "upstream"),
+      new GatewayError("deadline_exceeded", 504, "deadline"),
+      new GatewayError("invalid_request", 400, "structured", { providerCode: "shape" }, "upstream"),
+    ]) {
+      const { streams } = await run([failure], 1, "responses");
+      expect(streams).toEqual([false]);
+    }
+  });
+  test("each account gets at most one streamed retry before account fallback stops", async () => {
+    const { result, streams, attempted } = await run([opaque(), opaque(), opaque(), opaque()], 3, "responses");
+    expect(result.ok).toBe(false);
+    expect(streams).toEqual([false, true, false, true]);
+    expect(attempted).toEqual(["account-0", "account-0", "account-1", "account-1"]);
+  });
+});
 
 
 describe("ProviderProbingService discovery hardening", () => {
@@ -507,7 +604,7 @@ describe("ProviderProbingService discovery hardening", () => {
           dialed.push(new Headers(init?.headers).get("authorization") ?? "");
           return Promise.resolve(
             new Response(
-              JSON.stringify({ error: { message: "invalid input shape", type: "invalid_request_error" } }),
+              JSON.stringify({ error: { message: "invalid input shape", type: "invalid_request_error", code: "unsupported_parameter" } }),
               { status: 400, headers: { "content-type": "application/json" } },
             ),
           );

@@ -1,5 +1,7 @@
 node_modules/
 dist/
+# Native remote-console build output; Cargo.lock remains source-controlled.
+/cli/desktop/target/
 .env
 .env.*
 !.env.example

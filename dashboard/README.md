@@ -58,6 +58,35 @@ Unknown protected paths redirect to `/`. Session transitions clear the shared
 query cache and navigate to `/login` or `/banned` rather than rendering stale
 tenant data.
 
+The Overview API Credentials panel uses one Create/Edit form with identity,
+model access, usage limits/egress, and advanced scopes/share notes. Share-template
+account access can be unrestricted or restricted to saved leaf credentials;
+Xingchi keys are nested under their saved vendor account. Each selected vendor
+account allows one key per authoritative vendor group, with an optional primary
+vendor account for this template only. Provider permissions use a multi-provider
+dropdown with removable chips; empty means unrestricted. The account roster is
+fetched by the selected providers and, for exact provider-owned model catalog
+entries, their model owners (intersection when both are selected). Selecting only
+`xingchi/gpt-6.1-sol` therefore reads Xingchi accounts even with provider permissions
+left unrestricted. This read/display scope does not rewrite saved permissions.
+Conflicting scopes do not issue an unrestricted account request. Alias, combo,
+unknown, or ambiguous model identities require an explicit provider before accounts
+load; provider ownership is never inferred by splitting a slash. Clearing models
+and providers restores unrestricted retrieval. Saved selections outside the scope
+remain preserved behind an anonymous count and explicit removal control; their
+labels and IDs are not shown. Metadata reconciliation runs only through the explicit
+**Refresh metadata** action. Unrelated edits preserve saved account policy.
+Template policy changes apply to future children; existing children retain their
+issuance-time policy. Personal forms do not expose these template controls.
+
+The public share page's **GROUPED** model view uses recognized model-maker
+families (OpenAI, Anthropic, Google, DeepSeek) and **Other models** for unknown or
+ambiguous names. It hides upstream-provider card labels only in this view; RAW,
+exact routing IDs, per-route metadata, and copy targets stay unchanged. This is
+presentation grouping, not a provider-secrecy boundary, and route variants are
+never deduplicated merely because their display names match.
+
+
 ## Contracts and parity
 
 - `src/lib/contracts.ts` is the dashboard's API mirror. Backend DTOs remain the

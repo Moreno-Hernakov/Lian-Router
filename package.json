@@ -1,6 +1,6 @@
 {
   "name": "lianrouter",
-  "version": "2.4.23",
+  "version": "2.4.24",
   "private": true,
   "type": "module",
   "packageManager": "bun@1.4.2",
@@ -23,6 +23,7 @@
     "build:aot": "bun run scripts/build-aot.ts",
     "build:binary": "bun run scripts/build-binary.ts",
     "build:cli": "bun run scripts/build-cli.ts",
+    "build:desktop": "bun run scripts/build-desktop.ts",
     "build:release": "bun run scripts/build-release.ts",
   "deploy:release": "bun run scripts/ops-deploy-release.ts",
     "cli:dev": "bun run cli/src/main.ts",

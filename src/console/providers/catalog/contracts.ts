@@ -425,6 +425,28 @@ export interface SetModelEnabledRequest {
   route: string;
   enabled: boolean;
 }
+/** Canonical vendor IDs only: never labels, whitespace, credentials, or numeric aliases. */
+export function normalizeXingchiVendorId(value: unknown): string | null {
+  if (typeof value === "number") return Number.isSafeInteger(value) && value > 0 ? String(value) : null;
+  if (typeof value !== "string" || !/^[A-Za-z0-9_][A-Za-z0-9_-]{0,127}$/.test(value) || /^(?:sk-|bearer|eyJ)/i.test(value)) return null;
+  if (/^\d+$/.test(value) && (!Number.isSafeInteger(Number(value)) || Number(value) <= 0 || String(Number(value)) !== value)) return null;
+  return value;
+}
+
+/** Unsafe vendor labels are omitted, not truncated into a potentially misleading label. */
+export function sanitizeXingchiVendorGroupName(value: unknown, secret?: string): string | null {
+  if (typeof value !== "string" || value.length > 100 || /[\x00-\x1f\x7f\u200b-\u200f\u202a-\u202e\u2066-\u2069<>]/.test(value)
+    || /sk-|Bearer\s+|\beyJ[A-Za-z0-9_-]+\.|(?:api[_ -]?key|token|password|secret)\s*[:=]/i.test(value)
+    || (secret && value.includes(secret))) return null;
+  return value.trim() || null;
+}
+
+export interface XingchiKeyMetadata {
+  readonly vendorKeyId: string;
+  readonly vendorGroupId: string | null;
+  readonly vendorGroupName: string | null;
+}
+
 /** Credential input accepted when provisioning a provider account. Never echoed back. */
 export interface CreateProviderAccountRequest {
   label?: string;
@@ -434,6 +456,10 @@ export interface CreateProviderAccountRequest {
   networkPoolId?: string | null;
   bypassProxy?: boolean;
   vendorSessionId?: string | null;
+  /** Internal official Xingchi provisioning only; public account creation rejects claims. */
+  vendorKeyId?: string | null;
+  vendorGroupId?: string | null;
+  vendorGroupName?: string | null;
 }
 /** Patch accepted when editing or revoking an existing account. */
 export interface UpdateProviderAccountRequest {
@@ -482,6 +508,11 @@ export interface ProviderAccountResponse {
   maxInflight: number | null;
   /** Tenant-scoped Xingchi dashboard identity that owns this key, if linked. */
   vendorSessionId?: string | null;
+  /** Authoritative official vendor IDs; unknown legacy metadata remains null. */
+  vendorKeyId?: string | null;
+  vendorGroupId?: string | null;
+  /** Safe display metadata only, never an authorization identity. */
+  vendorGroupName?: string | null;
   networkPoolId: string | null;
   /**
    * True when this account dials direct, ignoring the tenant's pool group.
@@ -711,6 +742,14 @@ export interface ProviderCatalogStore {
     providerId: string,
     request: CreateProviderAccountRequest,
   ): Promise<ProviderAccountResponse>;
+  /** Internal official provisioning boundary, never exposed by the generic account route. */
+  createXingchiKeyAccount?(tenantId: string, request: CreateProviderAccountRequest): Promise<ProviderAccountResponse>;
+  /** Exact owned session + full credential match; never links a previously unlinked leaf. */
+  reconcileXingchiKeyMetadata?(
+    tenantId: string,
+    vendorSessionId: string,
+    metadata: XingchiKeyMetadata & { readonly secret: string },
+  ): Promise<"updated" | "unchanged" | "unmatched">;
   updateAccount(
     tenantId: string,
     providerId: string,

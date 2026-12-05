@@ -91,6 +91,10 @@ const RAW_BUNDLED_PROVIDER_METADATA = [
   { id: "nvidia", displayName: "NVIDIA NIM", baseUrl: "https://integrate.api.nvidia.com/v1" },
   { id: "gmi", displayName: "GMI Cloud", baseUrl: "https://api.gmi-serving.com/v1" },
   { id: "autoclaw", displayName: "AutoClaw", baseUrl: "https://autoglm-api.autoglm.ai" },
+  // Canonical Xingchi identity. The base is the bare origin because the adapter
+  // joins `/v1/...` paths onto it; a `/v1` base would project `/responses` for
+  // every catalog row and dispatch it at the origin root.
+  { id: "xingchi", displayName: "Xingchi", baseUrl: "https://api.xingchiapi.com", wireFamilyDefault: "responses" },
   { id: "zai", displayName: "Z.AI", baseUrl: "https://api.z.ai/api/paas/v4" },
   {
     id: "zcode",

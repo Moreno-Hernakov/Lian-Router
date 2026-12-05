@@ -2,6 +2,7 @@
 import { redisEvalNumber, type RedisClient } from "../../persistence/redis";
 import { resolveInflightTtlSeconds } from "../../config";
 import { metrics } from "../../observability/metrics";
+import { isProviderAccountAllowed, type ApiKeyAuthorizationSnapshot } from "../../security/api-key-auth";
 import {
   accountsUnavailableError,
   ambiguousModelError,
@@ -515,6 +516,7 @@ export class RoutingEngine {
     tenantId?: string | null,
     requiredCapabilities?: readonly RequiredCapability[],
     allowCliMappings = false,
+    authorization?: ApiKeyAuthorizationSnapshot,
   ): Promise<RoutePlan> {
     const tid = tenantId ?? null;
     const { resolved, matching } = this.resolveMatchingCandidates(
@@ -522,6 +524,7 @@ export class RoutingEngine {
       snapshot,
       tid,
       allowCliMappings,
+      authorization,
     );
     // `matching` non-empty but nothing eligible means every account serving
     // this model is currently unusable — NOT a missing model. Distinct from
@@ -564,11 +567,38 @@ export class RoutingEngine {
       if (eligible.length === 0)
         throw capabilityUnsupportedError(requiredCapabilities.join(", "));
     }
-    const primaryRuns = new Set(matching
-      .filter((candidate) => candidate.provider_id === "xingchi" && candidate.is_primary)
-      .map((candidate) => `${candidate.provider_id}::${candidate.model_id}`));
     const deferredRotations = new Map<RouteCandidate, () => void>();
-    eligible = this.applyProviderRouting(eligible, snapshot, tid, primaryRuns, deferredRotations);
+    if (authorization?.provider_account_allowlist != null) {
+      // Preserve combo/model precedence and catalog order within each session
+      // tier. Global primaries and provider rotations cannot override this key.
+      const primarySession = authorization.primary_vendor_session_id;
+      if (primarySession != null) {
+        const ordered: RouteCandidate[] = [];
+        for (let start = 0; start < eligible.length;) {
+          const first = eligible[start]!;
+          let end = start + 1;
+          while (end < eligible.length && eligible[end]!.provider_id === first.provider_id &&
+              eligible[end]!.model_id === first.model_id) end++;
+          for (let index = start; index < end; index++) {
+            const candidate = eligible[index]!;
+            if (candidate.provider_id === "xingchi" && candidate.vendor_session_id === primarySession)
+              ordered.push(candidate);
+          }
+          for (let index = start; index < end; index++) {
+            const candidate = eligible[index]!;
+            if (candidate.provider_id !== "xingchi" || candidate.vendor_session_id !== primarySession)
+              ordered.push(candidate);
+          }
+          start = end;
+        }
+        eligible = ordered;
+      }
+    } else {
+      const primaryRuns = new Set(matching
+        .filter((candidate) => candidate.provider_id === "xingchi" && candidate.is_primary)
+        .map((candidate) => `${candidate.provider_id}::${candidate.model_id}`));
+      eligible = this.applyProviderRouting(eligible, snapshot, tid, primaryRuns, deferredRotations);
+    }
     const chosen = eligible[0]!;
     return {
       revision: snapshot.revision,
@@ -597,6 +627,7 @@ export class RoutingEngine {
     snapshot: RouteSnapshot,
     tid: string | null,
     allowCliMappings: boolean,
+    authorization?: ApiKeyAuthorizationSnapshot,
   ): {
     resolved: ReturnType<typeof resolveAlias>;
     combo: ComboDefinition | undefined;
@@ -620,10 +651,14 @@ export class RoutingEngine {
         })
       : [resolved.model];
     const modelIds = [...new Set(rawModelIds)];
-    let matching = snapshot.candidates.filter(
+    const source = authorization?.provider_account_allowlist != null && snapshot.unavailable_candidates?.length
+      ? [...snapshot.candidates, ...snapshot.unavailable_candidates]
+      : snapshot.candidates;
+    let matching = source.filter(
       (candidate) =>
         modelIds.some((id) => candidateMatches(candidate, id)) &&
-        (candidate.tenant_id == null || candidate.tenant_id === tid),
+        (candidate.tenant_id == null || candidate.tenant_id === tid) &&
+        (authorization === undefined || isProviderAccountAllowed(authorization, candidate)),
     );
     if (combo) {
       const groups = modelIds

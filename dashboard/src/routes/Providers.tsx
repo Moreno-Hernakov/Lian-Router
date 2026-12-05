@@ -1075,6 +1075,7 @@ const FREE_AVAILABLE_IDS = new Set([
   "gmi",
   "aihubmix",
   "cloudflare",
+  "xingchi",
 ]);
 
 /**
@@ -1083,8 +1084,13 @@ const FREE_AVAILABLE_IDS = new Set([
  * out of {@link FREE_AVAILABLE_IDS}: that set is asserted against the bundled
  * provider registry by `provider-lists-parity.test.ts`, and these ids are not
  * bundled. The section pool merges them in separately below.
+ *
+ * Empty today: xingchi is a bundled provider again, so it is listed through
+ * `FREE_AVAILABLE_IDS` like every other built-in. The seam stays because a
+ * provider promoted out of a bundle keeps its row and would otherwise fall
+ * into the custom grid.
  */
-const PROMOTED_CUSTOM_IDS = new Set(["xingchi"]);
+const PROMOTED_CUSTOM_IDS = new Set<string>();
 
 const ProviderCard = memo(function ProviderCard({
   provider,

@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { createDefaultProviderRegistry } from "../../../src/providers/default-registry";
 import { fetchOpenAICompatibleModels } from "../../../src/providers/discovery/openai-model-discovery";
 
-test("Xingchi Astra advertises only upstream metadata without changing sibling models or providers", async () => {
+test("Xingchi Astra uses exact official metadata while honoring vendor restrictions and preserving siblings", async () => {
   const registry = createDefaultProviderRegistry();
   const discover = await registry.resolveModelDiscovery("xingchi");
   expect(discover).toBeDefined();
@@ -10,7 +10,7 @@ test("Xingchi Astra advertises only upstream metadata without changing sibling m
   const requests: string[] = [];
   const fetcher = Object.assign(async (input: RequestInfo | URL) => {
     requests.push(String(input));
-    return Response.json({ data: [astra, { id: "gpt-6.1-sol" }, { id: "claude-sonnet-4-6" }] });
+    return Response.json({ data: [astra, { id: "gpt-6.1-sol" }, { id: "claude-sonnet-4-6" }, { id: "gpt-6-astra-unlisted" }] });
   }, { preconnect: fetch.preconnect });
   const discoverXingchi = () => discover!({
     baseUrl: "https://api.xingchiapi.com/v1",
@@ -20,26 +20,42 @@ test("Xingchi Astra advertises only upstream metadata without changing sibling m
 
   const bare = await discoverXingchi();
   expect(bare?.find((model) => model.modelId === "gpt-6-astra")).toMatchObject({
-    contextLimit: null,
-    outputLimit: null,
-    modalities: { input: ["text"], output: ["text"] },
-    reasoning: false,
-    toolCall: false,
-    webSearch: false,
+    contextLimit: 1_050_000,
+    outputLimit: 128_000,
+    modalities: { input: ["text", "image"], output: ["text"] },
+    reasoning: true,
+    toolCall: true,
+    webSearch: true,
   });
 
   astra = { id: "gpt-6-astra", context_length: 32_000 };
   const contextOnly = await discoverXingchi();
   expect(contextOnly?.find((model) => model.modelId === "gpt-6-astra")).toMatchObject({
     contextLimit: 32_000,
-    outputLimit: null,
+    outputLimit: 32_000,
   });
 
   astra = { id: "gpt-6-astra", max_output_tokens: 8_192 };
   const outputOnly = await discoverXingchi();
   expect(outputOnly?.find((model) => model.modelId === "gpt-6-astra")).toMatchObject({
-    contextLimit: null,
+    contextLimit: 1_050_000,
     outputLimit: 8_192,
+  });
+  astra = {
+    id: "gpt-6-astra",
+    context_length: 4_096,
+    max_output_tokens: 1_024,
+    input_modalities: ["text"],
+    capabilities: { input: ["text"], reasoning: false, tool_call: false, web_search: false },
+  };
+  const explicitRestrictions = await discoverXingchi();
+  expect(explicitRestrictions?.find((model) => model.modelId === "gpt-6-astra")).toMatchObject({
+    contextLimit: 4_096,
+    outputLimit: 1_024,
+    modalities: { input: ["text"], output: ["text"] },
+    reasoning: false,
+    toolCall: false,
+    webSearch: false,
   });
 
   astra = {
@@ -55,6 +71,7 @@ test("Xingchi Astra advertises only upstream metadata without changing sibling m
     modalities: { input: ["text", "image"], output: ["text"] },
     reasoning: true,
     toolCall: true,
+    webSearch: true,
   });
 
   const unchanged = await fetchOpenAICompatibleModels({
@@ -62,6 +79,8 @@ test("Xingchi Astra advertises only upstream metadata without changing sibling m
     baseUrl: "https://api.xingchiapi.com/v1",
     fetcher,
   });
+  expect(declared?.find((model) => model.modelId === "gpt-6-astra-unlisted"))
+    .toEqual(unchanged?.find((model) => model.modelId === "gpt-6-astra-unlisted"));
   expect(declared?.find((model) => model.modelId === "gpt-6.1-sol"))
     .toEqual(unchanged?.find((model) => model.modelId === "gpt-6.1-sol"));
   const unchangedClaude = unchanged?.find((model) => model.modelId === "claude-sonnet-4-6");
@@ -69,6 +88,21 @@ test("Xingchi Astra advertises only upstream metadata without changing sibling m
   expect(declared?.find((model) => model.modelId === "claude-sonnet-4-6"))
     .toEqual({ ...unchangedClaude, wireFamily: "messages", endpointPath: "/v1/messages" });
 
+  astra = { id: "gpt-6-astra" };
+  const byok = await fetchOpenAICompatibleModels({ providerId: "xingchi", baseUrl: "https://api.xingchiapi.com/v1", fetcher });
+  expect(byok?.find((model) => model.modelId === "gpt-6-astra")).toMatchObject({
+    contextLimit: 1_050_000, outputLimit: 128_000,
+    modalities: { input: ["text", "image"], output: ["text"] },
+    reasoning: true, toolCall: true, webSearch: true,
+  });
+  astra = { id: "gpt-6-astra", context_length: 4_096, max_output_tokens: 1_024,
+    capabilities: { input: ["text"], reasoning: false, tool_call: false, web_search: false } };
+  const byokRestricted = await fetchOpenAICompatibleModels({ providerId: "xingchi", baseUrl: "https://api.xingchiapi.com/v1", fetcher });
+  expect(byokRestricted?.find((model) => model.modelId === "gpt-6-astra")).toMatchObject({
+    contextLimit: 4_096, outputLimit: 1_024,
+    modalities: { input: ["text"], output: ["text"] },
+    reasoning: false, toolCall: false, webSearch: false,
+  });
   astra = { id: "gpt-6-astra" };
   const openai = await fetchOpenAICompatibleModels({
     providerId: "openai",
@@ -80,7 +114,8 @@ test("Xingchi Astra advertises only upstream metadata without changing sibling m
     outputLimit: 128_000,
     reasoning: true,
     toolCall: true,
+    webSearch: false,
   });
-  expect(requests).toHaveLength(6);
+  expect(requests).toHaveLength(9);
   expect(requests.every((url) => url.endsWith("/v1/models"))).toBe(true);
 });

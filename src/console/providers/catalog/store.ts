@@ -20,6 +20,7 @@ import type { ProxyConnectError } from "../../../network/pool/agent";
 import { resolveManualModelMetadata } from "../../../providers/model-definition";
 import { isUniqueViolation } from "../../../persistence/postgres";
 import { DEFAULT_ENDPOINT_BY_WIRE_FAMILY, endpointPathForProviderModel, mapProviderRow } from "./catalog-projections";
+import { normalizeXingchiVendorId, sanitizeXingchiVendorGroupName, type XingchiKeyMetadata } from "./contracts";
 /** Real Drizzle-backed provider and model catalog repository. */
 
 /**
@@ -735,6 +736,48 @@ export class DrizzleProviderCatalogStore implements ProviderCatalogStore {
     providerId: string,
     request: CreateProviderAccountRequest,
   ): Promise<ProviderAccountResponse> {
+    if (request.vendorKeyId != null || request.vendorGroupId != null || request.vendorGroupName != null) {
+      throw new ConsoleDomainError("invalid_request", 400, "Vendor metadata can only be recorded by official Xingchi provisioning");
+    }
+    return this.insertAccount(tenantId, providerId, request, null);
+  }
+
+  async createXingchiKeyAccount(tenantId: string, request: CreateProviderAccountRequest): Promise<ProviderAccountResponse> {
+    if (request.credentialKind !== "api_key" || typeof request.vendorSessionId !== "string" || request.vendorSessionId.length === 0 || request.secret.length === 0) {
+      throw new ConsoleDomainError("invalid_request", 400, "Official key metadata requires an owned Xingchi API-key session");
+    }
+    const metadata = this.validateXingchiMetadata(request);
+    return this.insertAccount(tenantId, "xingchi", request, metadata);
+  }
+
+  private validateXingchiMetadata(value: Pick<CreateProviderAccountRequest, "vendorKeyId" | "vendorGroupId" | "vendorGroupName" | "secret">): XingchiKeyMetadata {
+    const vendorKeyId = normalizeXingchiVendorId(value.vendorKeyId);
+    const vendorGroupId = normalizeXingchiVendorId(value.vendorGroupId);
+    if (vendorKeyId === null || (value.vendorGroupId != null && vendorGroupId === null)) {
+      throw new ConsoleDomainError("invalid_request", 400, "Vendor key or group identity is invalid");
+    }
+    return { vendorKeyId, vendorGroupId, vendorGroupName: vendorGroupId === null ? null : sanitizeXingchiVendorGroupName(value.vendorGroupName, value.secret) };
+  }
+
+  async reconcileXingchiKeyMetadata(tenantId: string, vendorSessionId: string, value: XingchiKeyMetadata & { readonly secret: string }): Promise<"updated" | "unchanged" | "unmatched"> {
+    if (typeof vendorSessionId !== "string" || !vendorSessionId || !/^sk-[A-Za-z0-9_-]{20,512}$/.test(value.secret) || /masked|redacted|hidden|truncated/i.test(value.secret)) {
+      throw new ConsoleDomainError("invalid_request", 400, "A full vendor key and owned session are required");
+    }
+    const metadata = this.validateXingchiMetadata(value);
+    const [session] = await this.db.select({ email: xingchiVendorSessions.email }).from(xingchiVendorSessions)
+      .where(and(eq(xingchiVendorSessions.id, vendorSessionId), eq(xingchiVendorSessions.tenantId, tenantId))).limit(1);
+    if (!session) throw new ConsoleDomainError("vendor_session_not_found", 400, "The vendor session is not available to this tenant");
+    const where = and(eq(providerAccounts.tenantId, tenantId), eq(providerAccounts.providerId, "xingchi"),
+      eq(providerAccounts.credentialKind, "api_key"), eq(providerAccounts.vendorSessionId, vendorSessionId), eq(providerAccounts.credentialFingerprint, hashSecret(value.secret)));
+    const rows = await this.db.select().from(providerAccounts).where(where).limit(2);
+    if (rows.length !== 1) return "unmatched";
+    const row = rows[0]!;
+    if (row.vendorKeyId === metadata.vendorKeyId && row.vendorGroupId === metadata.vendorGroupId && row.vendorGroupName === metadata.vendorGroupName) return "unchanged";
+    const updated = await this.db.update(providerAccounts).set(metadata).where(where).returning({ id: providerAccounts.id });
+    return updated.length === 1 ? "updated" : "unmatched";
+  }
+
+  private async insertAccount(tenantId: string, providerId: string, request: CreateProviderAccountRequest, metadata: XingchiKeyMetadata | null): Promise<ProviderAccountResponse> {
     const credentialFingerprint =
       request.credentialKind === "none" || request.secret.length === 0
         ? undefined
@@ -768,6 +811,9 @@ export class DrizzleProviderCatalogStore implements ProviderCatalogStore {
           ...(credentialFingerprint ? { credentialFingerprint } : {}),
           credentialKind: request.credentialKind,
           vendorSessionId: request.vendorSessionId ?? null,
+          vendorKeyId: metadata?.vendorKeyId ?? null,
+          vendorGroupId: metadata?.vendorGroupId ?? null,
+          vendorGroupName: metadata?.vendorGroupName ?? null,
           accountEmail: linkedEmail,
           maxInflight: request.maxInflight ?? null,
           networkPoolId,
@@ -811,6 +857,10 @@ export class DrizzleProviderCatalogStore implements ProviderCatalogStore {
       set.credentialCiphertext = encryptCredential(patch.secret);
       set.credentialFingerprint =
         patch.secret.length === 0 ? null : hashSecret(patch.secret);
+      // A replacement credential cannot inherit authoritative metadata from the previous key.
+      set.vendorKeyId = null;
+      set.vendorGroupId = null;
+      set.vendorGroupName = null;
     }
     if (patch.status !== undefined) set.status = patch.status;
     if (patch.maxInflight !== undefined) {
@@ -905,6 +955,9 @@ export class DrizzleProviderCatalogStore implements ProviderCatalogStore {
       label: row.label,
       accountEmail: row.accountEmail ?? null,
       vendorSessionId: row.vendorSessionId ?? null,
+      vendorKeyId: row.providerId === "xingchi" && row.credentialKind === "api_key" && row.vendorSessionId ? normalizeXingchiVendorId(row.vendorKeyId) : null,
+      vendorGroupId: row.providerId === "xingchi" && row.credentialKind === "api_key" && row.vendorSessionId && normalizeXingchiVendorId(row.vendorKeyId) ? normalizeXingchiVendorId(row.vendorGroupId) : null,
+      vendorGroupName: row.providerId === "xingchi" && row.credentialKind === "api_key" && row.vendorSessionId && normalizeXingchiVendorId(row.vendorKeyId) && normalizeXingchiVendorId(row.vendorGroupId) ? sanitizeXingchiVendorGroupName(row.vendorGroupName) : null,
       credentialKind: row.credentialKind,
       status: row.status,
       isPrimary: row.isPrimary,

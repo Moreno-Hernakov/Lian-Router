@@ -30,6 +30,8 @@ export interface ApiKeyRecord {
   readonly maxConcurrentRequests?: number;
   readonly modelPrefix?: string;
   readonly providerAllowlist?: readonly string[];
+  readonly providerAccountAllowlist?: readonly string[] | null;
+  readonly primaryVendorSessionId?: string | null;
   readonly modelAllowlist?: readonly string[];
   readonly modelDenylist?: readonly string[];
   /**
@@ -134,6 +136,8 @@ export class DrizzleApiKeyStore implements ApiKeyStore {
       ...(row.providerAllowlist === null
         ? {}
         : { providerAllowlist: row.providerAllowlist as string[] }),
+      providerAccountAllowlist: row.providerAccountAllowlist,
+      primaryVendorSessionId: row.primaryVendorSessionId,
       ...(row.modelAllowlist === null ? {} : { modelAllowlist: row.modelAllowlist as string[] }),
       ...(row.modelDenylist === null ? {} : { modelDenylist: row.modelDenylist as string[] }),
       ...(row.networkPoolId === null ? {} : { networkPoolId: row.networkPoolId }),
@@ -190,6 +194,8 @@ export class DrizzleApiKeyStore implements ApiKeyStore {
       maxConcurrentRequests: record.maxConcurrentRequests ?? null,
       modelPrefix: record.modelPrefix ?? null,
       providerAllowlist: record.providerAllowlist ?? null,
+      providerAccountAllowlist: record.providerAccountAllowlist ?? null,
+      primaryVendorSessionId: record.primaryVendorSessionId ?? null,
       modelAllowlist: record.modelAllowlist ?? null,
       modelDenylist: record.modelDenylist ?? null,
       networkPoolId: record.networkPoolId ?? null,
@@ -257,6 +263,8 @@ export class DrizzleApiKeyStore implements ApiKeyStore {
           ...(patch.providerAllowlist !== undefined
             ? { providerAllowlist: patch.providerAllowlist }
             : {}),
+          ...(patch.providerAccountAllowlist !== undefined ? { providerAccountAllowlist: patch.providerAccountAllowlist } : {}),
+          ...(patch.primaryVendorSessionId !== undefined ? { primaryVendorSessionId: patch.primaryVendorSessionId } : {}),
           ...(patch.modelAllowlist !== undefined ? { modelAllowlist: patch.modelAllowlist } : {}),
           ...(patch.modelDenylist !== undefined ? { modelDenylist: patch.modelDenylist } : {}),
           ...(patch.networkPoolId !== undefined ? { networkPoolId: patch.networkPoolId } : {}),

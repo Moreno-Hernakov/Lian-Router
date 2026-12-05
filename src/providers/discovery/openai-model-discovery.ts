@@ -16,12 +16,33 @@ interface FetchModelsOptions {
    * unambiguous-bare lookup, which fails closed when the catalog disagrees.
    */
   readonly providerId?: string;
-  /** Upstream-only rows keep absent limits null and never inherit catalog capabilities. */
-  readonly metadataFallback?: (modelId: string) => "catalog" | "none";
+  /** Per-model metadata policy; object baselines apply only to a matching exact id. */
+  readonly metadataFallback?: (modelId: string) => "catalog" | "none" | OpenAICompatibleMetadataFallback;
   readonly headers?: Readonly<Record<string, string>>;
   readonly signal?: AbortSignal;
   readonly fetcher?: typeof fetch;
 }
+
+interface OpenAICompatibleMetadataFallback {
+  readonly contextLimit: number;
+  readonly outputLimit: number;
+  readonly modalities: { readonly input: readonly string[]; readonly output: readonly string[] };
+  readonly reasoning: boolean;
+  readonly toolCall: boolean;
+  readonly webSearch: boolean;
+}
+
+// Exact official model specification, checked 2026-12-04:
+// https://developers.openai.com/api/docs/models/gpt-6-astra
+// Model support only; Xingchi tool transport has not been verified by inference.
+const XINGCHI_ASTRA_METADATA: OpenAICompatibleMetadataFallback = {
+  contextLimit: 1_050_000,
+  outputLimit: 128_000,
+  modalities: { input: ["text", "image"], output: ["text"] },
+  reasoning: true,
+  toolCall: true,
+  webSearch: true,
+};
 
 /**
  * Tolerant OpenAI-compatible `/models` fetcher — provider-specific
@@ -51,8 +72,11 @@ export async function fetchOpenAICompatibleModels(
     for (const entry of entries) {
       const id = sanitizeUpstreamLabel(entry.id);
       if (id === undefined) continue;
-      const upstreamOnly = options.metadataFallback?.(id) === "none";
-      const fallback = upstreamOnly ? undefined : modelsDevCatalog.resolve(options.providerId ?? "", id);
+      const metadataPolicy = options.metadataFallback?.(id) ??
+        (options.providerId === "xingchi" && id === "gpt-6-astra" ? XINGCHI_ASTRA_METADATA : "catalog");
+      const baseline = typeof metadataPolicy === "object" ? metadataPolicy : undefined;
+      const upstreamOnly = metadataPolicy === "none";
+      const fallback = baseline ?? (upstreamOnly ? undefined : modelsDevCatalog.resolve(options.providerId ?? "", id));
       const parsedContext =
         positiveNumber(entry.context_length) ??
         positiveNumber((entry as Record<string, unknown>).input_token_limit) ??
@@ -161,9 +185,30 @@ export async function fetchOpenAICompatibleModels(
       // model reasons and calls tools. It is read per capability, so a row that
       // declares nothing still inherits nothing.
       const capability = fallback;
-      const reasoning = supportsReasoning || capability?.reasoning === true;
-      const toolCall = supportsTools || capability?.toolCall === true;
-      const imageInput = supportsImageInput || capability?.modalities.input.includes("image") === true;
+      // Explicit vendor restrictions override this exact-model baseline only;
+      // existing catalog fallback behavior for every other row is unchanged.
+      const declaredReasoning = typeof entry.reasoning === "boolean" ? entry.reasoning
+        : isRecord(nestedCaps) && typeof nestedCaps.reasoning === "boolean" ? nestedCaps.reasoning
+        : typeof entry.thinking === "boolean" ? entry.thinking : undefined;
+      const declaredTools = typeof entry.tool_call === "boolean" ? entry.tool_call
+        : isRecord(nestedCaps) && typeof nestedCaps.tool_call === "boolean" ? nestedCaps.tool_call
+        : typeof entry.tools === "boolean" ? entry.tools
+        : isRecord(nestedCaps) && typeof nestedCaps.tools === "boolean" ? nestedCaps.tools : undefined;
+      const declaredVision = typeof entry.vision === "boolean" ? entry.vision
+        : isRecord(nestedCaps) && typeof nestedCaps.vision === "boolean" ? nestedCaps.vision : undefined;
+      const declaresInput = typeof entry.modality === "string" || Array.isArray(entry.input_modalities) ||
+        (isRecord(archInput) && Array.isArray(archInput.input_modalities)) ||
+        (isRecord(nestedCaps) && Array.isArray(nestedCaps.input));
+      const reasoning = baseline ? declaredReasoning ?? (supportsReasoning || baseline.reasoning)
+        : supportsReasoning || capability?.reasoning === true;
+      const toolCall = baseline ? declaredTools ?? (supportsTools || baseline.toolCall)
+        : supportsTools || capability?.toolCall === true;
+      const imageInput = baseline ? declaredVision ?? (declaresInput ? supportsImageInput : baseline.modalities.input.includes("image"))
+        : supportsImageInput || capability?.modalities.input.includes("image") === true;
+      const declaredWebSearch = typeof entry.web_search === "boolean" ? entry.web_search
+        : typeof entry.webSearch === "boolean" ? entry.webSearch
+        : isRecord(nestedCaps) && typeof nestedCaps.web_search === "boolean" ? nestedCaps.web_search : undefined;
+      const webSearch = baseline ? declaredWebSearch ?? baseline.webSearch : false;
       byId.set(id, {
         modelId: id,
         wireFamily: responsesWire ? "responses" : "chat",
@@ -176,7 +221,7 @@ export async function fetchOpenAICompatibleModels(
         },
         reasoning,
         toolCall,
-        webSearch: false,
+        webSearch,
         cost,
       });
     }

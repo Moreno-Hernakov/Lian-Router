@@ -391,6 +391,7 @@ export class ProxyRequestPreparer {
           authorization.tenantId,
           variant.required,
           allowCliMappings,
+          authorization.snapshot,
         );
       } catch (error) {
         if (error instanceof GatewayError && error.code === "capability_unsupported") continue;
@@ -529,6 +530,7 @@ export class ProxyRequestPreparer {
       input.authorization.tenantId,
       undefined,
       input.authorization.scopes.includes("routing:cli_mapping"),
+      input.authorization.snapshot,
     );
     if (input.signal?.aborted)
       throw new GatewayError("transport_closed", 499, "request was cancelled");

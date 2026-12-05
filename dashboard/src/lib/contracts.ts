@@ -82,6 +82,7 @@ export type {
   RevealApiKeyResponse,
   ShareKeyResponse,
 } from "../../../src/console/domains/api-keys/contracts";
+export type { ApiKeyAccountOption, ApiKeyVendorAccountOption, ApiKeyAccountOptionsResponse, AccountMetadataRefreshResult } from "../../../src/console/domains/api-keys/account-policy";
 export type {
   SharedKeySummary,
   SharedKeyActivityDetail,

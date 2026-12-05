@@ -15,6 +15,14 @@ export interface RouteCandidate {
   readonly capability_profile: CapabilityProfile;
   readonly max_inflight?: number;
   readonly provider_account_id?: string;
+  /** Actual persisted vendor-account ownership, not inferred from labels or model families. */
+  readonly vendor_session_id?: string | null;
+  readonly vendor_key_id?: string | null;
+  readonly vendor_group_id?: string | null;
+  /** Snapshot confirmed that the linked session still belongs to the account's tenant. */
+  readonly vendor_session_valid?: boolean;
+  /** Positive per-leaf model evidence; unrestricted legacy empty catalogs stay permissive. */
+  readonly account_model_known?: boolean;
   /** Xingchi preferred-account tier; false/absent retains normal fallback routing. */
   readonly is_primary?: boolean;
   /** Operator-facing label of `provider_account_id` (never the secret), for
@@ -170,6 +178,8 @@ export interface ComboDefinition {
 export interface RouteSnapshot {
   readonly revision: RoutingRevision;
   readonly candidates: readonly RouteCandidate[];
+  /** Disabled-account evidence used only by restricted planning; never unrestricted routing. */
+  readonly unavailable_candidates?: readonly RouteCandidate[];
   readonly aliases: Readonly<Record<string, Readonly<Record<string, string>>>>;
   /** CLI source→target mappings, enabled only for API keys with the feature scope. */
   readonly cli_aliases?: Readonly<Record<string, Readonly<Record<string, string>>>>;
@@ -387,10 +397,13 @@ export class InMemoryRouteSnapshotService implements RouteSnapshotService {
     // to one branch would silently vanish on the other.
     const snapshot = deepFreeze({
       revision,
-      candidates: Object.freeze([...built.candidates]) as readonly RouteCandidate[],
-      aliases: Object.freeze({ ...built.aliases }),
-      ...(built.cli_aliases ? { cli_aliases: Object.freeze({ ...built.cli_aliases }) } : {}),
-      combos: Object.freeze({ ...built.combos }),
+      candidates: [...built.candidates] as readonly RouteCandidate[],
+      ...(built.unavailable_candidates
+        ? { unavailable_candidates: [...built.unavailable_candidates] as readonly RouteCandidate[] }
+        : {}),
+      aliases: { ...built.aliases },
+      ...(built.cli_aliases ? { cli_aliases: { ...built.cli_aliases } } : {}),
+      combos: { ...built.combos },
       ...(providerRouting ? { providerRouting } : {}),
       // Unfrozen copy: deepFreeze must reach the inner per-tenant settings —
       // a pre-frozen record trips its is-frozen guard and skips recursion.

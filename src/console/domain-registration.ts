@@ -4,6 +4,8 @@ import { Elysia } from "elysia";
 import { createCliToolsRoutes } from "./cli-tools/routes";
 import { createAccountQuotaRoutes } from "./quota/account-quota";
 import { createApiKeyRoutes } from "./domains/api-keys/routes";
+import { DrizzleApiKeyAccountOptions } from "./domains/api-keys/account-policy";
+import { refreshXingchiKeyMetadata } from "./quota/xingchi-key-import";
 import { createProviderCatalogRoutes } from "./providers/catalog/routes";
 import {
   createProviderDetailRoutes,
@@ -301,7 +303,16 @@ export function registerConsoleDomains(
     }),
   );
   console.use(createModelRoutingRoutes({ store: modelRoutingStore, accessResolver: ctx.accessResolver, auditSink: ctx.auditRecorder, snapshotInvalidator: ctx.routeSnapshotService }));
-  console.use(createApiKeyRoutes({ store: apiKeyStore, accessResolver: ctx.accessResolver, auditSink: ctx.auditRecorder, shareStore, shareActivity, admissionService: ctx.admissionService, poolLookup: networkPoolStore }));
+  console.use(createApiKeyRoutes({
+    store: apiKeyStore, accessResolver: ctx.accessResolver, auditSink: ctx.auditRecorder,
+    shareStore, shareActivity, admissionService: ctx.admissionService, poolLookup: networkPoolStore,
+    accountOptions: new DrizzleApiKeyAccountOptions(ctx.db),
+    refreshAccountMetadata: (tenantId, sessionId) => refreshXingchiKeyMetadata({
+      accessResolver: ctx.accessResolver, resolvePeerAddress: ctx.resolvePeerAddress ?? (() => null), browserAvailable: false,
+      providerAccounts: providerCatalogStore, vendorSessions: new DrizzleXingchiVendorSessionStore(ctx.db),
+      providerCatalog: providerCatalogStore, snapshotInvalidator: ctx.routeSnapshotService,
+    }, tenantId, sessionId),
+  }));
   console.use(createShareBlockRoutes({ store: shareBlockStore, accessResolver: ctx.accessResolver, auditSink: ctx.auditRecorder }));
   console.use(createCliToolsRoutes({ service: ctx.cliToolService, accessResolver: ctx.accessResolver, auditSink: ctx.auditRecorder, snapshotInvalidator: ctx.routeSnapshotService }));
   console.use(createAccountQuotaRoutes({

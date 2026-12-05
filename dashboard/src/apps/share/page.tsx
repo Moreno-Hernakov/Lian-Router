@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type ReactElement } from "react";
 import { Activity, Bot, Brain, Check, ChevronDown, Clipboard, Clock3, Eye, Home, Moon, Search, ShieldCheck, Sun, Wrench } from "lucide-react";
 import { BrandMark } from "../../components/BrandMark";
 import { copyToClipboard } from "../../lib/helpers";
+import { shareModelMaker } from "./model-maker";
 import {
   useShareData,
   type ShareAccessModel,
@@ -61,7 +62,7 @@ function enrollmentDeviceId(): string {
  * A recipient copies these by hand into a client config, so each one is a
  * one-click copy rather than a name buried in a comma-separated sentence, and
  * the whole set copies at once for the paste-into-config case. RAW is the flat
- * list the gateway itself matches; GROUPED buckets by provider prefix so a long
+ * list the gateway itself matches; GROUPED buckets by model maker so a long
  * allowlist stays scannable. Both views copy the same underlying names — the
  * grouping is presentation only and never changes what is sent.
  */
@@ -78,10 +79,11 @@ function sourceLabel(source: string | null): string {
   return source ? source.replaceAll("_", " ") : "Configured";
 }
 
-function ModelCard({ model, copied, onCopy }: {
+function ModelCard({ model, copied, onCopy, grouped }: {
   readonly model: ShareAccessModel;
   readonly copied: boolean;
   readonly onCopy: () => void;
+  readonly grouped: boolean;
 }): ReactElement {
   return (
     <li className="share-model-card">
@@ -94,7 +96,7 @@ function ModelCard({ model, copied, onCopy }: {
       </header>
       <div className="share-model-tags">
         <span>{model.wireFamily}</span>
-        <span>{sourceLabel(model.source)}</span>
+        {!grouped ? <span>{sourceLabel(model.source)}</span> : null}
       </div>
       <div className="share-model-meta">
         <span>{compactNumber(model.contextLimit)} ctx · {compactNumber(model.outputLimit)} out</span>
@@ -105,9 +107,34 @@ function ModelCard({ model, copied, onCopy }: {
           {model.webSearch ? <Search size={12} aria-label="Web search" /> : null}
         </span>
       </div>
-      <span className="share-model-provider">{model.providerId}</span>
+      {!grouped ? <span className="share-model-provider">{model.providerId}</span> : null}
     </li>
   );
+}
+
+export function ModelAccessList({ models, grouped, copied, onCopy }: {
+  readonly models: readonly ShareAccessModel[];
+  readonly grouped: boolean;
+  readonly copied: string | null;
+  readonly onCopy: (id: string) => void;
+}): ReactElement {
+  const cards = (members: readonly ShareAccessModel[]) => members.map((model) => (
+    <ModelCard key={model.id} model={model} copied={copied === model.id} onCopy={() => onCopy(model.id)} grouped={grouped} />
+  ));
+  if (!grouped) return <ul className="share-models-grid">{cards(models)}</ul>;
+  const groups = new Map<string, ShareAccessModel[]>();
+  for (const model of models) {
+    const maker = shareModelMaker(model.modelId);
+    const bucket = groups.get(maker);
+    if (bucket) bucket.push(model);
+    else groups.set(maker, [model]);
+  }
+  return <div className="share-models-groups">
+    {[...groups].map(([maker, members]) => <div key={maker} className="share-models-group">
+      <p className="share-models-group-name">{maker}</p>
+      <ul className="share-models-grid">{cards(members)}</ul>
+    </div>)}
+  </div>;
 }
 
 /** How many models fit before the list needs an explicit "Show more". */
@@ -123,12 +150,6 @@ function ModelAccessPanel({ models }: { readonly models: readonly ShareAccessMod
   // the rest is one click away and "Copy all" still copies the full set.
   const visible = expanded ? models : models.slice(0, COLLAPSED_MODEL_COUNT);
 
-  const groups = new Map<string, ShareAccessModel[]>();
-  for (const model of visible) {
-    const bucket = groups.get(model.providerId);
-    if (bucket) bucket.push(model);
-    else groups.set(model.providerId, [model]);
-  }
 
   const copy = (value: string): void => {
     void copyToClipboard(value);
@@ -173,22 +194,7 @@ function ModelAccessPanel({ models }: { readonly models: readonly ShareAccessMod
         </div>
       </header>
 
-      {view === "raw" ? (
-        <ul className="share-models-grid">
-          {visible.map((model) => <ModelCard key={model.id} model={model} copied={copied === model.id} onCopy={() => copy(model.id)} />)}
-        </ul>
-      ) : (
-        <div className="share-models-groups">
-          {[...groups.entries()].map(([provider, members]) => (
-            <div key={provider} className="share-models-group">
-              <p className="share-models-group-name">{provider}</p>
-              <ul className="share-models-grid">
-                {members.map((model) => <ModelCard key={model.id} model={model} copied={copied === model.id} onCopy={() => copy(model.id)} />)}
-              </ul>
-            </div>
-          ))}
-        </div>
-      )}
+      <ModelAccessList models={visible} grouped={view === "grouped"} copied={copied} onCopy={copy} />
 
       {models.length > COLLAPSED_MODEL_COUNT ? (
         <button

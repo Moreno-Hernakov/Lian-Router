@@ -69,6 +69,10 @@ export type ProbeResultKind = "generated" | "refused";
 
 export interface ProbeModelResult {
   accountId?: string;
+  /** One-based account attempt that answered, or total tried on refusal. */
+  accountAttempt?: number;
+  /** Whether an opaque Responses refusal triggered a same-account streamed retry. */
+  streamedRetry?: boolean;
   /**
    * Whether the probe proved what the operator asked about: that the model
    * generated a completion.

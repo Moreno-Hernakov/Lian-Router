@@ -44,6 +44,8 @@ export interface ShareApiKeyRow {
   readonly lifetimeTokenBudget: number | null;
   readonly maxConcurrentRequests: number | null;
   readonly providerAllowlist: readonly string[] | null;
+  readonly providerAccountAllowlist?: readonly string[] | null;
+  readonly primaryVendorSessionId?: string | null;
   readonly modelAllowlist: readonly string[] | null;
   readonly modelDenylist: readonly string[] | null;
   readonly modelPrefix: string | null;
@@ -102,6 +104,8 @@ function mapShareRow(key: ApiKeyRow, link: ShareLinkRow): ShareApiKeyRow {
     lifetimeTokenBudget: key.lifetimeTokenBudget,
     maxConcurrentRequests: key.maxConcurrentRequests,
     providerAllowlist: key.providerAllowlist as readonly string[] | null,
+    providerAccountAllowlist: key.providerAccountAllowlist,
+    primaryVendorSessionId: key.primaryVendorSessionId,
     modelAllowlist: key.modelAllowlist as readonly string[] | null,
     modelDenylist: key.modelDenylist as readonly string[] | null,
     modelPrefix: key.modelPrefix,
@@ -356,6 +360,9 @@ export class DrizzleShareLinkStore implements ShareLinkStore {
             maxConcurrentRequests: parent.maxConcurrentRequests,
             modelPrefix: parent.modelPrefix,
             providerAllowlist: parent.providerAllowlist,
+            // Creation-time copy: template edits affect future children only.
+            providerAccountAllowlist: parent.providerAccountAllowlist,
+            primaryVendorSessionId: parent.primaryVendorSessionId,
             modelAllowlist: parent.modelAllowlist,
             modelDenylist: parent.modelDenylist,
             // Copied, not resolved through the parent at request time: an

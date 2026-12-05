@@ -92,6 +92,7 @@ and API-key usage totals.
 | Layer | Doc | Covers |
 |---|---|---|
 | cli | `cli/CLI.md` | Global `lianrouter` launcher: install root, gateway supervisor, loopback control plane, tray host, terminal UI, self-update |
+| remote console | `cli/CLI.md` | `cli/desktop/`: independent Rust/Wry + WebView2 Windows client for an existing VPS; first-run address configuration, separate WebView profile, no gateway supervision |
 
 The launcher is a **separate publishable package** (`cli/package.json`, bin
 `lianrouter`) that installs beside the gateway rather than inside it. It is not
