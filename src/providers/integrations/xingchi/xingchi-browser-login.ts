@@ -54,6 +54,23 @@ const DISPLAY_TIMEOUT_MS = 5_000;
 const DESKTOP_USER_AGENT =
   "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
+/**
+ * Windows installs that do not need administrator rights land under the user's
+ * own profile, not `Program Files`. A fresh machine whose Chrome or Edge was
+ * installed per-user is driveable but was reported as "no local browser",
+ * which turned the whole login button off. Paths are resolved from the
+ * environment at call time rather than hardcoded to one drive letter, because
+ * `%LOCALAPPDATA%` is not always on `C:`.
+ */
+const WINDOWS_BROWSER_TAILS: readonly string[] = [
+  "Google/Chrome/Application/chrome.exe",
+  "Microsoft/Edge/Application/msedge.exe",
+  "BraveSoftware/Brave-Browser/Application/brave.exe",
+  "Chromium/Application/chrome.exe",
+];
+
+const WINDOWS_BROWSER_ROOTS: readonly string[] = ["LOCALAPPDATA", "PROGRAMFILES", "PROGRAMFILES(X86)"];
+
 const BROWSER_CANDIDATES: readonly string[] = [
   "C:/Program Files/Google/Chrome/Application/chrome.exe",
   "C:/Program Files (x86)/Google/Chrome/Application/chrome.exe",
@@ -69,6 +86,20 @@ const BROWSER_CANDIDATES: readonly string[] = [
   "/usr/bin/microsoft-edge",
   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
 ];
+
+/** Environment-derived Windows candidates, ahead of the fixed drive-letter list. */
+function windowsBrowserCandidates(): readonly string[] {
+  if (process.platform !== "win32") return [];
+  const candidates: string[] = [];
+  for (const root of WINDOWS_BROWSER_ROOTS) {
+    const base = process.env[root];
+    if (typeof base !== "string" || base.length === 0) continue;
+    for (const tail of WINDOWS_BROWSER_TAILS) {
+      candidates.push(`${base.replace(/\\/g, "/").replace(/\/+$/, "")}/${tail}`);
+    }
+  }
+  return candidates;
+}
 
 const XVFB_CANDIDATES: readonly string[] = ["/usr/bin/Xvfb", "/usr/local/bin/Xvfb"];
 
@@ -103,7 +134,8 @@ export type XingchiBrowserLoginResult =
 
 /** The first installed browser this host can drive, or null. */
 export function findLocalBrowser(): string | null {
-  return BROWSER_CANDIDATES.find((candidate) => existsSync(candidate)) ?? null;
+  const candidates = [...windowsBrowserCandidates(), ...BROWSER_CANDIDATES];
+  return candidates.find((candidate) => existsSync(candidate)) ?? null;
 }
 
 const STEP_CODES: Readonly<Record<XingchiLoginStep, XingchiBrowserErrorCode>> = {

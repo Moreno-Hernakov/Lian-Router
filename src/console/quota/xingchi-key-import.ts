@@ -175,7 +175,17 @@ export async function importXingchiKeys(deps: XingchiKeyCreationDependencies, te
       }
     }
     let routingRefreshWarning = false;
-    if (imported > 0 || metadataUpdated) { try { await deps.snapshotInvalidator?.invalidate(); } catch { routingRefreshWarning = true; } }
+    if (imported > 0 || metadataUpdated) {
+      // Discovery runs before the snapshot invalidation so the rebuilt route
+      // snapshot already carries the new catalog rows. A discovery failure is
+      // not an import failure: the credential is saved either way, and the
+      // operator can still press "Fetch models".
+      if (imported > 0) {
+        try { await deps.syncProviderModels?.(tenantId, "xingchi"); }
+        catch { routingRefreshWarning = true; }
+      }
+      try { await deps.snapshotInvalidator?.invalidate(); } catch { routingRefreshWarning = true; }
+    }
     return { imported, duplicates, unavailable, failed, results, ...(routingRefreshWarning ? { routingRefreshWarning: true } : {}) };
   } finally { unlockXingchiSession(tenantId, sessionId); }
 }

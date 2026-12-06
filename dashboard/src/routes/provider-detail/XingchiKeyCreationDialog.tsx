@@ -222,7 +222,14 @@ export function XingchiKeyCreationDialog({
       setCustomKeyEnabled(false);
       create.reset();
     }
-  }, [flow.data?.status]);
+    // `ready` means the vendor session is already persisted — the operator may
+    // close the dialog without creating a key at all. The Accounts card reads
+    // that session from its own query, so without this refresh a successful
+    // browser login looks like it did nothing until the stale window expires.
+    if (status === "ready") {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.quota.xingchiVendorSessions() });
+    }
+  }, [flow.data?.status, queryClient]);
 
   const close = () => {
     closedRef.current = true;

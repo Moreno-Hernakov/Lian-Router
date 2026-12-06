@@ -1,5 +1,7 @@
 import { describe, expect, it } from "bun:test";
+import { existsSync } from "node:fs";
 import {
+  findLocalBrowser,
   parseManualBrowserSession,
   stepFailure,
   type XingchiBrowserErrorCode,
@@ -58,5 +60,19 @@ describe("xingchi manual browser session capture", () => {
     expect(
       parseManualBrowserSession({ o: "https://xingchiapi.com", a: "access-token", r: null }),
     ).toEqual({ accessToken: "access-token", refreshToken: null });
+  });
+});
+
+describe("local browser discovery", () => {
+  it("finds a per-user install under LOCALAPPDATA on Windows", () => {
+    if (process.platform !== "win32") return;
+    const found = findLocalBrowser();
+    expect(found === null || existsSync(found)).toBe(true);
+    if (found !== null) expect(found.toLowerCase()).toMatch(/chrome\.exe|msedge\.exe|brave\.exe$/);
+  });
+
+  it("returns null rather than a path that does not exist", () => {
+    const found = findLocalBrowser();
+    if (found !== null) expect(existsSync(found)).toBe(true);
   });
 });

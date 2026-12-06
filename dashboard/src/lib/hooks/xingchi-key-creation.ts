@@ -220,6 +220,9 @@ export async function refreshXingchiSessionCaches(queryClient: QueryClient) {
     queryClient.invalidateQueries({ queryKey: queryKeys.quota.xingchiVendorSessions() }),
     queryClient.invalidateQueries({ queryKey: queryKeys.providers.accounts("xingchi") }),
     queryClient.invalidateQueries({ queryKey: queryKeys.providers.all }),
+    // Import and creation now seed the catalog server-side, so the model list
+    // is stale the moment either returns.
+    queryClient.invalidateQueries({ queryKey: queryKeys.providers.models("xingchi") }),
     queryClient.invalidateQueries({ queryKey: queryKeys.quota.all }),
   ]);
 }

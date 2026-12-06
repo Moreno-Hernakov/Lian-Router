@@ -332,6 +332,7 @@ export function registerConsoleDomains(
       browserAvailable: findLocalBrowser() !== null,
       providerAccounts: providerCatalogStore,
       providerCatalog: providerCatalogStore,
+      syncProviderModels: (tenantId, providerId) => providerCatalogStore.syncModels(tenantId, providerId),
       auditRecorder: ctx.auditRecorder,
       snapshotInvalidator: ctx.routeSnapshotService,
     },

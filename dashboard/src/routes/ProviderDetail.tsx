@@ -63,8 +63,14 @@ import { AutoClawTokenDialog } from "./provider-detail/AutoClawTokenDialog";
 import { AddModelModal, ModelGrid } from "./provider-detail/Models";
 import { ModelGroupsDialog } from "./provider-detail/ModelGroupsDialog";
 import { ClaimPlansCard, supportsPlanClaims } from "./provider-detail/ClaimPlansCard";
-import { XingchiBrowserActions } from "./provider-detail/xingchi-browser-actions";
-import { useXingchiKeyCreationCapability } from "../lib/hooks/xingchi-key-creation";
+import { XingchiBrowserActions, showsXingchiBrowserActions } from "./provider-detail/xingchi-browser-actions";
+import {
+  refreshXingchiSessionCaches,
+  useImportXingchiVendorKeys,
+  useXingchiKeyCreationCapability,
+} from "../lib/hooks/xingchi-key-creation";
+import { useXingchiVendorSessions } from "../lib/hooks/quota";
+import { XingchiVendorSessionsList } from "./provider-detail/XingchiVendorSessionsList";
 import { XingchiKeyCreationDialog } from "./provider-detail/XingchiKeyCreationDialog";
 import { XingchiRegistrationDialog } from "./provider-detail/XingchiRegistrationDialog";
 
@@ -90,9 +96,12 @@ export default function ProviderDetail(): ReactNode {
   const startAutoClawAuthorize = useStartAutoClawAuthorize();
   const startLoopback = useStartOAuthLoopback();
   const keyCreationCapability = useXingchiKeyCreationCapability(supportsXingchiBalance(id));
+  const vendorSessionsQuery = useXingchiVendorSessions(supportsXingchiBalance(id));
+  const importVendorKeys = useImportXingchiVendorKeys();
   const queryClient = useQueryClient();
   const [addAccountOpen, setAddAccountOpen] = useState(false);
   const [keyCreationOpen, setKeyCreationOpen] = useState(false);
+  const [keyCreationSessionId, setKeyCreationSessionId] = useState<string | null>(null);
   const [registrationOpen, setRegistrationOpen] = useState(false);
   const [editProviderOpen, setEditProviderOpen] = useState(false);
   const [addModelOpen, setAddModelOpen] = useState(false);
@@ -130,6 +139,7 @@ export default function ProviderDetail(): ReactNode {
 
   const provider = (providersQuery.data ?? []).find((item) => item.providerId === id);
   const accounts = accountsQuery.data ?? [];
+  const vendorSessions = vendorSessionsQuery.data?.sessions ?? [];
   const notificationAccount = accounts.find((account) => account.id === notificationAccountId);
   const visibleAccounts = notificationAccount ? [notificationAccount] : accounts;
   const models = modelsQuery.data ?? [];
@@ -374,6 +384,28 @@ export default function ProviderDetail(): ReactNode {
       },
     );
   };
+
+  /**
+   * A saved vendor session is not a routing credential. Keys imported or
+   * created against it become provider accounts, which is what the Accounts
+   * card counts — so every path below refreshes both caches before returning.
+   */
+  const importVendorSessionKeys = async (sessionId: string, keyIds: readonly string[]) => {
+    const response = await importVendorKeys.mutateAsync({ sessionId, keyIds });
+    await refreshXingchiSessionCaches(queryClient);
+    return response;
+  };
+
+  const openKeyCreation = (sessionId: string | null) => {
+    setKeyCreationSessionId(sessionId);
+    setKeyCreationOpen(true);
+  };
+
+  const closeKeyCreation = () => {
+    setKeyCreationOpen(false);
+    setKeyCreationSessionId(null);
+  };
+
   return (
     <Stack gap="16px">
       <PageHeader
@@ -527,7 +559,7 @@ export default function ProviderDetail(): ReactNode {
                   providerId={id}
                   capability={keyCreationCapability.data}
                   disabled={keyCreationOpen || registrationOpen}
-                  onLogin={() => setKeyCreationOpen(true)}
+                  onLogin={() => openKeyCreation(null)}
                   onRegister={() => setRegistrationOpen(true)}
                 />
                 <Button
@@ -542,7 +574,30 @@ export default function ProviderDetail(): ReactNode {
             }
           />
           <CardBody style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
-            {accountsQuery.isPending ? (
+            {supportsXingchiBalance(id) && vendorSessions.length > 0 ? (
+              <XingchiVendorSessionsList
+                sessions={vendorSessions}
+                providerAccounts={accounts}
+                accountsLoading={accountsQuery.isPending}
+                localAllowed={keyCreationCapability.data?.localOnly === true}
+                browserAvailable={keyCreationCapability.data?.browserAvailable === true}
+                onCreateKey={openKeyCreation}
+                onImport={importVendorSessionKeys}
+                onReconnectComplete={() => refreshXingchiSessionCaches(queryClient)}
+                renderAccounts={(group) => (
+                  <AccountsList
+                    providerId={id}
+                    accounts={group}
+                    onDelete={(acc) => setDeleteTarget(acc)}
+                    showGrokProbe={id === "grok"}
+                    grokProbePending={probeAllAccounts.isPending}
+                    onGrokProbe={runGrokAccountProbe}
+                    onRelogin={id === "autoclaw" ? handleAutoClawRelogin : undefined}
+                  />
+                )}
+              />
+            ) : accountsQuery.isPending ||
+              (supportsXingchiBalance(id) && vendorSessionsQuery.isPending) ? (
               <LoadingState label="Loading accounts..." />
             ) : accountsQuery.isError ? (
               <ErrorState
@@ -550,10 +605,21 @@ export default function ProviderDetail(): ReactNode {
                 onRetry={() => accountsQuery.refetch()}
               />
             ) : accounts.length === 0 ? (
-              <EmptyState
-                title="No accounts connected"
-                message="Add an API key or OAuth credential to route requests to this provider."
-              />
+              supportsXingchiBalance(id) ? (
+                <EmptyState
+                  title="No accounts connected"
+                  message={
+                    showsXingchiBrowserActions(id, keyCreationCapability.data)
+                      ? "Sign in with the browser button above to save a Xingchi vendor session, then import or create an API key from it. A key you already own can also be pasted into Add Account."
+                      : "Add a Xingchi API key with Add Account. The browser login needs a local Chrome or Edge, and this host does not expose one."
+                  }
+                />
+              ) : (
+                <EmptyState
+                  title="No accounts connected"
+                  message="Add an API key or OAuth credential to route requests to this provider."
+                />
+              )
             ) : (
               <AccountsList
                 providerId={id}
@@ -845,20 +911,20 @@ export default function ProviderDetail(): ReactNode {
       )}
       {keyCreationOpen ? (
         <XingchiKeyCreationDialog
-          onClose={() => setKeyCreationOpen(false)}
+          key={keyCreationSessionId ?? "browser-login"}
+          vendorSessionId={keyCreationSessionId ?? undefined}
+          onClose={closeKeyCreation}
           onCreated={() => {
-            void queryClient.invalidateQueries({ queryKey: queryKeys.providers.accounts(id) });
-            void queryClient.invalidateQueries({ queryKey: queryKeys.quota.all });
-            void queryClient.invalidateQueries({ queryKey: queryKeys.quota.xingchiVendorSessions() });
+            void refreshXingchiSessionCaches(queryClient);
           }}
         />
       ) : null}
       {registrationOpen ? (
         <XingchiRegistrationDialog
           onClose={() => setRegistrationOpen(false)}
-          onCreateKey={() => {
+          onCreateKey={(sessionId) => {
             setRegistrationOpen(false);
-            setKeyCreationOpen(true);
+            openKeyCreation(sessionId);
           }}
         />
       ) : null}

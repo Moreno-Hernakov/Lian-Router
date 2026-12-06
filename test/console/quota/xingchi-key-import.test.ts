@@ -6,7 +6,7 @@ import type { XingchiKeyImportResponse } from "../../../src/console/quota/xingch
 const owner={id:"session",tenantId:"tenant-a",scopes:["dashboard:write"] as const,admissionIdentity:"user-a"};
 const vendorSession={id:"vendor-session-a",email:"owner@example.test",status:"connected" as const,connectedAt:new Date().toISOString()};
 const rawSecret="sk-synthetic-full-existing-api-key-123456";
-function harness(pages: readonly unknown[], options: { readonly allowed?: boolean; readonly auditFails?: boolean; readonly providerBaseUrl?: string; readonly providerEnabled?:boolean; readonly missingProvider?:boolean; readonly invalidate?:()=>Promise<number>; readonly create?: (input:{secret:string;vendorSessionId?:string|null|undefined;label?:string|undefined})=>Promise<unknown> } = {}) {
+function harness(pages: readonly unknown[], options: { readonly allowed?: boolean; readonly auditFails?: boolean; readonly providerBaseUrl?: string; readonly providerEnabled?:boolean; readonly missingProvider?:boolean; readonly invalidate?:()=>Promise<number>; readonly syncModels?:()=>Promise<{synced:number}>; readonly create?: (input:{secret:string;vendorSessionId?:string|null|undefined;label?:string|undefined})=>Promise<unknown> } = {}) {
   const calls: Array<{method:string;url:string}> = [];
   const imported: Array<{secret:string;vendorSessionId?:string|null|undefined;label?:string|undefined}> = [];
   const audits: Array<Record<string,unknown>>=[];
@@ -22,6 +22,7 @@ function harness(pages: readonly unknown[], options: { readonly allowed?: boolea
     browserAvailable:true,
     fetcher,
     snapshotInvalidator:{invalidate:options.invalidate??(async()=>1)},
+    ...(options.syncModels === undefined ? {} : { syncProviderModels: async()=>options.syncModels!() }),
     auditRecorder:{record:async(entry)=>{audits.push(entry as unknown as Record<string,unknown>);if(options.auditFails)throw new Error("synthetic audit unavailable");}},
     vendorSessions:{reconnect:async()=>null,delete:async()=>false,save:async()=>vendorSession,list:async()=>options.allowed===false?[]:[vendorSession],tokens:async()=>[],usableToken:async(_tenant,id)=>options.allowed===false||id!==vendorSession.id?null:{id,email:vendorSession.email,access:"synthetic-session-token",refresh:"",expiresAt:null}},
     providerCatalog:{get:async()=>options.missingProvider?undefined:({providerId:"xingchi",tenantId:"tenant-a",enabled:options.providerEnabled??true,isBuiltIn:true,requiresAccount:true,supportsModelDiscovery:true,...(options.providerBaseUrl===undefined?{}:{baseUrl:options.providerBaseUrl})})},
@@ -223,4 +224,32 @@ test("absent group fields keep both null and the whole selection importable",asy
  expect(listed.keys.every((key:{groupId:string|null;groupName:string|null})=>key.groupId===null&&key.groupName===null)).toBe(true);
  const response=await h.app.handle(request(vendorSession.id,JSON.stringify({keyIds:["1","2"]})));expect(response.status).toBe(200);
  expect(await response.json()).toMatchObject({imported:2,duplicates:0,unavailable:0,failed:0});
+});
+
+test("a successful import seeds the model catalog before the route snapshot is rebuilt",async()=>{
+ const page={code:0,data:{items:[{id:1,name:"Existing",key:rawSecret}],pages:1}};
+ const order:string[]=[];
+ const h=harness([page],{
+  syncModels:async()=>{order.push("sync");return {synced:1};},
+  invalidate:async()=>{order.push("invalidate");return 1;},
+ });
+ const response=await h.app.handle(request(vendorSession.id,JSON.stringify({keyIds:["1"]})));
+ expect(response.status).toBe(200);
+ expect(order).toEqual(["sync","invalidate"]);
+});
+
+test("a discovery failure does not fail the import and is reported as a routing warning",async()=>{
+ const page={code:0,data:{items:[{id:1,name:"Existing",key:rawSecret}],pages:1}};
+ const h=harness([page],{syncModels:async()=>{throw new Error("probe unavailable");}});
+ const response=await h.app.handle(request(vendorSession.id,JSON.stringify({keyIds:["1"]})));
+ expect(response.status).toBe(200);
+ expect(await response.json()).toMatchObject({imported:1,routingRefreshWarning:true});
+});
+
+test("no import means no discovery call",async()=>{
+ const page={code:0,data:{items:[{id:1,name:"Masked",key:"sk-****-masked"}],pages:1}};
+ let synced=0;
+ const h=harness([page],{syncModels:async()=>{synced++;return {synced:0};}});
+ await h.app.handle(request(vendorSession.id,JSON.stringify({keyIds:["1"]})));
+ expect(synced).toBe(0);
 });

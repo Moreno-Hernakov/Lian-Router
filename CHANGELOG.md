@@ -1,5 +1,48 @@
 # Changelog
 
+## 2.4.26
+
+### A new install can finish Xingchi onboarding
+
+Three gaps hit the same operator — one who just installed and has nothing
+configured yet. All three were introduced or exposed by 2.4.23/2.4.24 and none
+of them needed a wrong click to hit.
+
+**Vendor sessions had no way out of the page.** `XingchiVendorSessionsList`
+shipped in 2.4.23 with no mount point, so a saved vendor login rendered only
+inside the balance card: no "Import Existing Keys", no "Create API Key", no
+Reconnect, no Hapus, and the Accounts card above it read "No accounts
+connected" while a live session with claimable keys sat on the same page. A
+login is not a routing credential — the import path is the only thing that
+turns one into the other.
+
+The list now renders at the top of the Accounts card for `xingchi`, with each
+session's imported accounts nested under it and unlinked keys in a collapsible
+group. `Create API Key` opens the key-creation dialog bound to that session
+(`saved_session` mode) instead of starting a fresh browser login, and
+`Register Account` hands its verified session to the same dialog.
+
+**Per-user browsers were invisible.** `findLocalBrowser()` only looked under
+`Program Files`, so a machine whose Chrome or Edge was installed without
+administrator rights reported "no local browser" and hid the entire browser
+login. Windows candidates are now resolved from `%LOCALAPPDATA%`,
+`%PROGRAMFILES%` and `%PROGRAMFILES(X86)%` at call time, and Brave and
+Chromium are included.
+
+**Importing a key left the catalog empty.** The `models` table is authoritative
+for routing, so an imported key with no catalog rows answers `model_not_found`
+to the first prompt until someone finds "Fetch models". Import and key creation
+now run provider discovery before the route snapshot is rebuilt. Discovery is
+best-effort: a failed probe reports `routingRefreshWarning` and leaves the
+saved credential intact.
+
+A successful login also used to look like it did nothing: the dialog refreshed
+the session list only on `complete`, but the session is persisted at `ready`,
+so an operator who signed in and closed the dialog saw no vendor account until
+the stale window expired. `ready` now invalidates the session query, and the
+empty Accounts card on Xingchi names the browser login when one is available
+instead of telling the operator to add an API key or OAuth credential.
+
 ## 2.4.24
 
 ### Xingchi is a bundled provider again

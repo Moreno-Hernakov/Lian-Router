@@ -44,6 +44,16 @@ export interface XingchiKeyCreationDependencies {
   readonly providerAccounts: Pick<ProviderCatalogStore, "createAccount" | "createXingchiKeyAccount" | "reconcileXingchiKeyMetadata">;
   readonly vendorSessions: XingchiVendorSessionStore;
   readonly providerCatalog?: Pick<ProviderCatalogStore, "get">;
+  /**
+   * Discovers the models a freshly imported key can serve.
+   *
+   * The `models` table is authoritative for routing, so a key with no catalog
+   * rows answers `model_not_found` to every request — the operator has to find
+   * and press "Fetch models" before the first prompt works. Import is the one
+   * moment the credential is already in hand, so it is the right place to seed
+   * the catalog. Absent in tests and on stores that cannot probe.
+   */
+  readonly syncProviderModels?: (tenantId: string, providerId: string) => Promise<{ synced: number }>;
   readonly auditRecorder?: Pick<AuditRecorder, "record">;
   readonly snapshotInvalidator?: { invalidate(): Promise<number> | number };
   readonly now?: () => number;
@@ -369,6 +379,10 @@ async function createKey(deps: XingchiKeyCreationDependencies, flow: Flow, reque
   retainTerminal(flow);
   try {
     await deps.auditRecorder?.record({ access: flow.owner.access, action: "xingchi_key_created", target: account.id });
+    // Same reason as the import path: without catalog rows the first request
+    // answers `model_not_found`. Discovery is best-effort — the account is
+    // already durable and a failed probe must not fail the creation.
+    try { await deps.syncProviderModels?.(flow.owner.tenantId, "xingchi"); } catch { /* the Fetch models button still works */ }
     await deps.snapshotInvalidator?.invalidate();
   } catch {
     throw new ConsoleDomainError("account_saved_refresh_failed", 500, "The key was saved, but routing refresh could not be confirmed.");
