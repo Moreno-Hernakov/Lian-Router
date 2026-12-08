@@ -1,5 +1,21 @@
 # Changelog
 
+## 2.4.30
+
+### Antigravity quota shows the groups the account is actually limited by
+
+The Antigravity card read `retrieveUserQuotaSummary`, whose live shape is
+`groups[].buckets[]` — one row per model group, each with a weekly and a
+five-hour limit. The parser only knew the legacy per-model `quotaInfo` shape, so
+the summary produced no windows, the collector fell back to
+`fetchAvailableModels`, and the card showed two flat rows ("Google · Quota",
+"Claude · Quota") at 100% with a five-hour reset. The summary is now read
+directly and reports `Gemini Models · Weekly limit`, `Gemini Models · 5h limit`,
+`Claude and GPT models · Weekly limit` and `Claude and GPT models · 5h limit`,
+each with its own remaining fraction and reset time — the same four numbers the
+vendor's own Usage popover shows. The legacy per-model shape stays as a fallback
+for accounts whose summary is empty.
+
 ## 2.4.29
 
 ### Antigravity request compatibility and model variants

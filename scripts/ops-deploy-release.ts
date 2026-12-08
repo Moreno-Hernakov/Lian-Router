@@ -25,8 +25,8 @@
  * ## Chain
  *
  *   1. build    — dashboard, AOT manifest, binary, release zip
- *   2. publish  — only with `--publish`: `npm publish` from `cli/`, then the git
- *                 tag and `gh release create` with the win32 asset
+ *   2. publish  — only with `--publish`: git tag and `gh release create` with
+ *                 the win32 asset, then `npm publish` from `cli/`
  *   3. vps      — fetch the tag, install, build, replace binary + migrations +
  *                 dashboard, restart the unit
  *   4. local    — `npm i -g lianrouter@<version>`, `lianrouter update`
@@ -174,7 +174,9 @@ function run(command: string, args: readonly string[], cwd: string, dryRun: bool
   const line = `${command} ${args.join(" ")}`;
   process.stdout.write(`  $ ${line}\n`);
   if (dryRun) return;
-  const result = spawnSync(command, args, { cwd, stdio: "inherit", shell: false });
+  // npm and the global launcher are .cmd shims on Windows and require a shell.
+  const shell = process.platform === "win32" && (command === "npm" || command === "lianrouter");
+  const result = spawnSync(command, args, { cwd, stdio: "inherit", shell });
   if (result.status !== 0) {
     throw new Error(`step failed (${result.status ?? "signal"}): ${line}`);
   }
@@ -182,7 +184,8 @@ function run(command: string, args: readonly string[], cwd: string, dryRun: bool
 
 /** Runs a command and returns trimmed stdout; `null` when it fails. */
 function capture(command: string, args: readonly string[], cwd: string): string | null {
-  const result = spawnSync(command, args, { cwd, encoding: "utf8" });
+  const shell = process.platform === "win32" && (command === "npm" || command === "lianrouter");
+  const result = spawnSync(command, args, { cwd, encoding: "utf8", shell });
   if (result.status !== 0) return null;
   return result.stdout.trim();
 }
