@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.4.28
+
+### Republished: 2.4.27 never reached the registry
+
+`npm publish` of 2.4.27 reported success but only staged the version, and the
+registry then refused every retry with `409 Cannot publish over previously
+staged version "2.4.27"` while `npm stage list` showed nothing to approve or
+reject — the known npm CLI defect where a publish is staged and the version is
+wedged with no stage-id. 2.4.28 carries the same content as 2.4.27, so the
+launcher and the gateway archive stay on one version number. No behaviour
+changed between the two.
+
 ## 2.4.27
 
 ### Antigravity publishes only the models this plan can call
