@@ -365,6 +365,17 @@ database. Per-provider entry points live in `integrations/`, registered as each 
   restart while a first-run install still receives its bundled fallback.
   Antigravity uses replacement because its static roster is only a fallback; account `fetchAvailableModels`
   is authoritative. Failed/empty discovery does not mutate rows.
+- **Antigravity request-shaped refusals.** Cloud Code answers a request it refuses on
+  content with a bare `RESOURCE_EXHAUSTED` 429 — no reset time, no retry hint, no
+  details — while the account still has allowance. The adapter distinguishes that
+  shape from a documented quota reset (`antigravity.ts:isBareAntigravityExhaustion`)
+  and retries once with the system text preserved verbatim but moved to the front of
+  the first user turn (`moveAntigravitySystemInstruction`). A second refusal becomes a
+  request-scoped `invalid_request`, so account health is not penalised for a verdict
+  about one payload. The hosted `googleSearch` tool is attached only for a tool
+  declared as the native `web_search` type: matching by name made a client's own
+  `web_search` function collide with it, which upstream rejects with
+  `tool_config.include_server_side_tool_invocations`.
 - **Tolerant `/models` parsing.** `fetchOpenAICompatibleModels` accepts `data|models|items` envelopes and
   assorted pricing/context field names, detects chat-vs-responses wire families per entry, sanitizes unknown
   ids via `sanitizeUpstreamLabel`, and falls back to the offline billing catalog: `modelsDevCatalog` loads

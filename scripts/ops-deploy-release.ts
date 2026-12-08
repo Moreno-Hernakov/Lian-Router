@@ -347,19 +347,13 @@ async function main(): Promise<void> {
   if (!options.publish) {
     process.stdout.write(`${prefix}[2/5] publish — skipped (pass --publish to release)\n`);
   } else {
-    process.stdout.write(`${prefix}[2/5] publish npm + GitHub release ${tag}\n`);
+    process.stdout.write(`${prefix}[2/5] publish GitHub release ${tag}, then npm\n`);
     if (dryRun) {
-      process.stdout.write(`  $ npm view lianrouter@${options.version} version  (skip when it exists)\n`);
-      process.stdout.write(`  $ npm publish  (cwd ${join(REPO_ROOT, "cli")})\n`);
       process.stdout.write(`  $ git tag -a ${tag}  (skip when it exists)\n`);
       process.stdout.write(`  $ gh release create ${tag} dist/release/${RELEASE_ASSET} --latest\n`);
+      process.stdout.write(`  $ npm view lianrouter@${options.version} version  (skip when it exists)\n`);
+      process.stdout.write(`  $ npm publish  (cwd ${join(REPO_ROOT, "cli")})\n`);
     } else {
-      const published = capture("npm", ["view", `lianrouter@${options.version}`, "version"], REPO_ROOT);
-      if (published === options.version) {
-        process.stdout.write(`  already published: lianrouter@${options.version}\n`);
-      } else {
-        run("npm", ["publish"], join(REPO_ROOT, "cli"), false);
-      }
       const tagExists = capture("git", ["tag", "--list", tag], REPO_ROOT) === tag;
       if (!tagExists) {
         run("git", ["tag", "-a", tag, "-m", `${tag} — release ${options.version}`], REPO_ROOT, false);
@@ -387,6 +381,12 @@ async function main(): Promise<void> {
           REPO_ROOT,
           false,
         );
+      }
+      const published = capture("npm", ["view", `lianrouter@${options.version}`, "version"], REPO_ROOT);
+      if (published === options.version) {
+        process.stdout.write(`  already published: lianrouter@${options.version}\n`);
+      } else {
+        run("npm", ["publish"], join(REPO_ROOT, "cli"), false);
       }
     }
   }

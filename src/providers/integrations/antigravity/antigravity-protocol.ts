@@ -176,7 +176,17 @@ const ANTIGRAVITY_MODEL_WIRE_PROFILES: Readonly<
   "claude-sonnet-4-6": { maxOutputTokens: 64000 },
   "claude-opus-5-5-medium": { maxOutputTokens: 64000 },
   "claude-sonnet-5-5-medium": { maxOutputTokens: 64000 },
-  // Live Gemini deployments include their effort in the ID itself.
+  "claude-opus-5-5-low": { maxOutputTokens: 64_000 },
+  "claude-opus-5-5-high": { maxOutputTokens: 64_000 },
+  "claude-sonnet-5-5-low": { maxOutputTokens: 64_000 },
+  "claude-sonnet-5-5-high": { maxOutputTokens: 64_000 },
+  "gemini-4-carbon-low": { maxOutputTokens: 262144 },
+  "gemini-4-carbon-medium": { maxOutputTokens: 262144 },
+  "gemini-4-carbon-high": { maxOutputTokens: 262144 },
+  "gemini-4-neon-low": { maxOutputTokens: 262144 },
+  "gemini-4-neon-medium": { maxOutputTokens: 262144 },
+  "gemini-4-neon-high": { maxOutputTokens: 262144 },
+  "gemini-4-neon-xhigh": { maxOutputTokens: 262144 },
   "gemini-4-hydrogen-low": { maxOutputTokens: 262144 },
   "gemini-4-hydrogen-medium": { maxOutputTokens: 262144 },
   "gemini-4-hydrogen-high": { maxOutputTokens: 262144 },
@@ -197,15 +207,28 @@ export function getAntigravityModelWireProfile(
 ): AntigravityModelWireProfile | undefined {
   return ANTIGRAVITY_MODEL_WIRE_PROFILES[wireModelId];
 }
-
 /** Curated roster shared with `ANTIGRAVITY_MODELS`; discovery never widens it. */
 export const ANTIGRAVITY_CURATED_MODEL_IDS: ReadonlySet<string> = new Set([
+  "gemini-4-hydrogen-low",
+  "gemini-4-hydrogen-medium",
+  "gemini-4-hydrogen-high",
+  "gemini-4-hydrogen-xhigh",
+  "gemini-4-hydrogen-tiered-high",
+  "gemini-4-hydrogen-tiered-xhigh",
+  "gemini-4-hydrogen-sonar",
+  "gemini-4-carbon-low",
+  "gemini-4-carbon-medium",
+  "gemini-4-carbon-high",
+  "gemini-4-neon-low",
   "gemini-4-neon-medium",
   "gemini-4-neon-high",
-  "gemini-4-carbon-medium",
-  "gemini-4-hydrogen-medium",
+  "gemini-4-neon-xhigh",
+  "claude-opus-5-5-low",
   "claude-opus-5-5-medium",
+  "claude-opus-5-5-high",
+  "claude-sonnet-5-5-low",
   "claude-sonnet-5-5-medium",
+  "claude-sonnet-5-5-high",
 ]);
 
 const ANTIGRAVITY_MODEL_DEFAULTS: Readonly<Record<string, string>> = {
@@ -281,14 +304,8 @@ function normalizeAntigravityDiscoveryModels(
     };
     models.set(wireId, definition);
   }
-  // Keep friendly defaults only while their exact deployment is available.
-  for (const [alias, wireId] of Object.entries(ANTIGRAVITY_MODEL_DEFAULTS)) {
-    if (!ANTIGRAVITY_CURATED_MODEL_IDS.has(wireId)) continue;
-    const target = models.get(wireId);
-    if (target !== undefined && !models.has(alias)) {
-      models.set(alias, { ...target, modelId: alias });
-    }
-  }
+  // Family aliases are never extra rows; `antigravityWireModelId` still
+  // resolves them at dispatch, so an existing key or combo keeps working.
   return [...models.values()].sort((left, right) =>
     left.modelId.localeCompare(right.modelId),
   );

@@ -13,6 +13,20 @@ const ENABLED_ROSTER = {
   "gemini-4-hydrogen-medium": { maxTokens: 1_048_576, maxOutputTokens: 262_144, supportsThinking: true },
   "claude-opus-5-5-medium": { maxTokens: 250_000, maxOutputTokens: 64_000, supportsThinking: true, supportsImages: true },
   "claude-sonnet-5-5-medium": { maxTokens: 250_000, maxOutputTokens: 64_000, supportsThinking: true, supportsImages: true },
+  "gemini-4-hydrogen-low": { maxTokens: 1_048_576, maxOutputTokens: 262_144, supportsThinking: true },
+  "gemini-4-hydrogen-high": { maxTokens: 1_048_576, maxOutputTokens: 262_144, supportsThinking: true },
+  "gemini-4-hydrogen-xhigh": { maxTokens: 1_048_576, maxOutputTokens: 262_144, supportsThinking: true },
+  "gemini-4-hydrogen-tiered-high": { maxTokens: 1_048_576, maxOutputTokens: 262_144, supportsThinking: true },
+  "gemini-4-hydrogen-tiered-xhigh": { maxTokens: 1_048_576, maxOutputTokens: 262_144, supportsThinking: true },
+  "gemini-4-hydrogen-sonar": { maxTokens: 1_048_576, maxOutputTokens: 65_536, supportsThinking: true },
+  "gemini-4-carbon-low": { maxTokens: 1_048_576, maxOutputTokens: 262_144, supportsThinking: true },
+  "gemini-4-carbon-high": { maxTokens: 1_048_576, maxOutputTokens: 262_144, supportsThinking: true },
+  "gemini-4-neon-low": { maxTokens: 1_048_576, maxOutputTokens: 262_144, supportsThinking: true },
+  "gemini-4-neon-xhigh": { maxTokens: 1_048_576, maxOutputTokens: 262_144, supportsThinking: true },
+  "claude-opus-5-5-low": { maxTokens: 250_000, maxOutputTokens: 64_000, supportsThinking: true },
+  "claude-opus-5-5-high": { maxTokens: 250_000, maxOutputTokens: 64_000, supportsThinking: true },
+  "claude-sonnet-5-5-low": { maxTokens: 250_000, maxOutputTokens: 64_000, supportsThinking: true },
+  "claude-sonnet-5-5-high": { maxTokens: 250_000, maxOutputTokens: 64_000, supportsThinking: true },
   // Visible to the account, not callable on this plan. Discovery must drop them.
   "gemini-4-argon-medium": { maxTokens: 1_048_576, maxOutputTokens: 262_144 },
   "gemini-3.8-flash-medium": { maxTokens: 1_048_576, maxOutputTokens: 65_536 },
@@ -53,12 +67,26 @@ describe("Antigravity live model catalog", () => {
       "malformed-model": null,
     });
     expect(models?.map((model) => model.modelId).sort()).toEqual([
+      "claude-opus-5-5-high",
+      "claude-opus-5-5-low",
       "claude-opus-5-5-medium",
+      "claude-sonnet-5-5-high",
+      "claude-sonnet-5-5-low",
       "claude-sonnet-5-5-medium",
+      "gemini-4-carbon-high",
+      "gemini-4-carbon-low",
       "gemini-4-carbon-medium",
+      "gemini-4-hydrogen-high",
+      "gemini-4-hydrogen-low",
       "gemini-4-hydrogen-medium",
+      "gemini-4-hydrogen-sonar",
+      "gemini-4-hydrogen-tiered-high",
+      "gemini-4-hydrogen-tiered-xhigh",
+      "gemini-4-hydrogen-xhigh",
       "gemini-4-neon-high",
+      "gemini-4-neon-low",
       "gemini-4-neon-medium",
+      "gemini-4-neon-xhigh",
     ]);
     for (const model of models ?? []) {
       expect(model.wireFamily).toBe("chat");
@@ -99,12 +127,26 @@ describe("Antigravity live model catalog", () => {
     const ids = ANTIGRAVITY_MODELS.map((model) => model.modelId);
     expect(new Set(ids).size).toBe(ids.length);
     expect([...ids].sort()).toEqual([
+      "claude-opus-5-5-high",
+      "claude-opus-5-5-low",
       "claude-opus-5-5-medium",
+      "claude-sonnet-5-5-high",
+      "claude-sonnet-5-5-low",
       "claude-sonnet-5-5-medium",
+      "gemini-4-carbon-high",
+      "gemini-4-carbon-low",
       "gemini-4-carbon-medium",
+      "gemini-4-hydrogen-high",
+      "gemini-4-hydrogen-low",
       "gemini-4-hydrogen-medium",
+      "gemini-4-hydrogen-sonar",
+      "gemini-4-hydrogen-tiered-high",
+      "gemini-4-hydrogen-tiered-xhigh",
+      "gemini-4-hydrogen-xhigh",
       "gemini-4-neon-high",
+      "gemini-4-neon-low",
       "gemini-4-neon-medium",
+      "gemini-4-neon-xhigh",
     ]);
     for (const model of ANTIGRAVITY_MODELS) {
       const live = ENABLED_ROSTER[model.modelId as keyof typeof ENABLED_ROSTER];

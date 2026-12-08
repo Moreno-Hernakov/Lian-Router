@@ -179,18 +179,62 @@ describe("antigravity session stickiness", () => {
     expect(hasFakeUserTurn).toBe(false);
   });
 
-  test("web_search tool injects googleSearch", async () => {
+  test("native web search is explicit and a same-named client function stays a function", async () => {
     const captured: Record<string, unknown>[] = [];
     const adapter = new AntigravityAdapter({ fetch: mockFetch(captured) });
-    await collect(
-      adapter.dispatch(
-        request({ tools: [{ name: "web_search", jsonSchema: { type: "object" } }] } as Partial<CanonicalRequest>),
-        candidate(),
-        context(),
-      ),
-    );
-    const tools = requestOf(envelopeOf(captured))["tools"] as Array<Record<string, unknown>>;
-    expect(tools.some((tool) => "googleSearch" in tool)).toBe(true);
+    await collect(adapter.dispatch(
+      request({ tools: [{ name: "web_search", tool_type: "web_search", jsonSchema: {} }] }),
+      candidate(), context(),
+    ));
+    const nativeTools = requestOf(envelopeOf(captured))["tools"] as Array<Record<string, unknown>>;
+    expect(nativeTools.some((tool) => "googleSearch" in tool)).toBe(true);
+
+    captured.length = 0;
+    await collect(adapter.dispatch(
+      request({ tools: [{ name: "web_search", tool_type: "function", jsonSchema: { type: "object" } }] }),
+      candidate(), context(),
+    ));
+    const functionTools = requestOf(envelopeOf(captured))["tools"] as Array<Record<string, unknown>>;
+    expect(functionTools.some((tool) => "googleSearch" in tool)).toBe(false);
+    expect(functionTools[0]?.["functionDeclarations"]).toMatchObject([{ name: "web_search" }]);
+  });
+
+  test("bare RESOURCE_EXHAUSTED retries once with system text intact in the first user turn", async () => {
+    const captured: Record<string, unknown>[] = [];
+    const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (!String(input).includes(":generateContent")) return new Response("{}");
+      captured.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      return captured.length === 1
+        ? new Response(JSON.stringify({ error: { code: 429, status: "RESOURCE_EXHAUSTED", message: "Resource has been exhausted (e.g. check quota)." } }), { status: 429 })
+        : new Response(JSON.stringify(RESPONSE_BODY));
+    }) as typeof fetch;
+    const original = request({ system: [{ kind: "text", text: "Preserve this exact instruction." }] });
+    const events = await collect(new AntigravityAdapter({ fetch: fetcher }).dispatch(original, candidate(), context()));
+    expect(events.at(-1)).toMatchObject({ state: "complete" });
+    expect(captured).toHaveLength(2);
+    const first = requestOf(captured[0]!);
+    const retry = requestOf(captured[1]!);
+    expect(retry["systemInstruction"]).toBeUndefined();
+    const instruction = first["systemInstruction"];
+    if (!instruction || typeof instruction !== "object" || !("parts" in instruction) || !Array.isArray(instruction.parts)) throw new Error("Missing system parts");
+    const contents = retry["contents"] as Array<{ role: string; parts: unknown[] }>;
+    expect(contents[0]?.role).toBe("user");
+    expect(contents[0]?.parts.slice(0, instruction.parts.length)).toEqual(instruction.parts);
+    expect(contents[0]?.parts.at(-1)).toEqual({ text: "hello" });
+    expect(original.system).toEqual([{ kind: "text", text: "Preserve this exact instruction." }]);
+  });
+
+  test("a repeated bare RESOURCE_EXHAUSTED stops after one retry as request-scoped 400", async () => {
+    let calls = 0;
+    const fetcher = (async (input: RequestInfo | URL) => {
+      if (!String(input).includes(":generateContent")) return new Response("{}");
+      calls++;
+      return new Response(JSON.stringify({ error: { status: "RESOURCE_EXHAUSTED", message: "Resource has been exhausted (e.g. check quota)." } }), { status: 429 });
+    }) as typeof fetch;
+    await expect(collect(new AntigravityAdapter({ fetch: fetcher }).dispatch(
+      request({ system: [{ kind: "text", text: "Exact system" }] }), candidate(), context(),
+    ))).rejects.toMatchObject({ code: "invalid_request", status: 400, origin: "upstream", details: { scope: "request" } });
+    expect(calls).toBe(2);
   });
 
   test("resetSession drops the conversation state", async () => {

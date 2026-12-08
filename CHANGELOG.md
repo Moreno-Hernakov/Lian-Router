@@ -1,5 +1,22 @@
 # Changelog
 
+## 2.4.29
+
+### Antigravity request compatibility and model variants
+
+For a bare Antigravity RESOURCE_EXHAUSTED 429 without retry headers or quota
+details, preserve all system text and retry once with it moved to the first user
+turn. If still refused, return a request-scoped invalid_request rather than
+treating the account as out of quota. Explicit quota reset responses retain
+their existing handling.
+
+Only explicitly native web_search tools now enable Google's hosted search tool.
+Client-defined functions with the same name remain ordinary functions.
+
+Publish all 20 upstream Antigravity deployment variants and use the same
+allowlist for live discovery and static fallback. Existing family aliases still
+resolve at dispatch but are not added as duplicate catalog rows.
+
 ## 2.4.28
 
 ### Republished: 2.4.27 never reached the registry

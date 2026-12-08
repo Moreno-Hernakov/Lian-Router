@@ -79,16 +79,28 @@ const antigravityModel = (
     webSearch: false,
   });
 
-// Operator-curated roster: only the SKUs this plan actually serves.
-// Everything else either 404s upstream ("Requested entity was not found")
-// or belongs to a plan the account does not hold, so it is never published.
+// Account-provided deployment variants: keep both static and live catalogs aligned.
 export const ANTIGRAVITY_MODELS: readonly ModelDefinition[] = [
+  antigravityModel("gemini-4-hydrogen-low", 1_048_576, 262_144, true),
+  antigravityModel("gemini-4-hydrogen-medium", 1_048_576, 262_144, true),
+  antigravityModel("gemini-4-hydrogen-high", 1_048_576, 262_144, true),
+  antigravityModel("gemini-4-hydrogen-xhigh", 1_048_576, 262_144, true),
+  antigravityModel("gemini-4-hydrogen-tiered-high", 1_048_576, 262_144, true),
+  antigravityModel("gemini-4-hydrogen-tiered-xhigh", 1_048_576, 262_144, true),
+  antigravityModel("gemini-4-hydrogen-sonar", 1_048_576, 65_536, true),
+  antigravityModel("gemini-4-carbon-low", 1_048_576, 262_144, true),
+  antigravityModel("gemini-4-carbon-medium", 1_048_576, 262_144, true),
+  antigravityModel("gemini-4-carbon-high", 1_048_576, 262_144, true),
+  antigravityModel("gemini-4-neon-low", 1_048_576, 262_144, true),
   antigravityModel("gemini-4-neon-medium", 1_048_576, 262_144, true),
   antigravityModel("gemini-4-neon-high", 1_048_576, 262_144, true),
-  antigravityModel("gemini-4-carbon-medium", 1_048_576, 262_144, true),
-  antigravityModel("gemini-4-hydrogen-medium", 1_048_576, 262_144, true),
+  antigravityModel("gemini-4-neon-xhigh", 1_048_576, 262_144, true),
+  antigravityModel("claude-opus-5-5-low", 250_000, 64_000, true),
   antigravityModel("claude-opus-5-5-medium", 250_000, 64_000, true),
+  antigravityModel("claude-opus-5-5-high", 250_000, 64_000, true),
+  antigravityModel("claude-sonnet-5-5-low", 250_000, 64_000, true),
   antigravityModel("claude-sonnet-5-5-medium", 250_000, 64_000, true),
+  antigravityModel("claude-sonnet-5-5-high", 250_000, 64_000, true),
 ];
 
 
@@ -230,22 +242,29 @@ class AntigravityAdapter implements ProviderAdapter {
         authorization: `Bearer ${accessToken}`,
         "user-agent": getAntigravityUserAgent(),
       };
-      const attempt = (target: string): Promise<Response> =>
+      const attempt = (target: string, body: Record<string, unknown> = payload): Promise<Response> =>
         outboundFetch(target, {
           method: "POST",
           headers,
-          body: JSON.stringify(payload),
+          body: JSON.stringify(body),
           signal: lifecycle.signal,
         });
       let response = await attempt(url);
-      if (!response.ok && isFailoverStatus(response.status)) {
-        // Production→sandbox auto-failover (captured client behavior): one
-        // bounded retry on a fresh host for throttled/server-side failures.
-        // Auth and client errors never fail over.
-        const sandboxUrl = failoverAntigravityUrl(url, this.baseUrl);
-        if (sandboxUrl !== undefined) {
-          response = await attempt(sandboxUrl);
+      if (await isBareAntigravityExhaustion(response)) {
+        const moved = moveAntigravitySystemInstruction(payload);
+        if (moved) {
+          await response.body?.cancel();
+          response = await attempt(url, moved);
+          if (await isBareAntigravityExhaustion(response)) {
+            await response.body?.cancel();
+            throw new GatewayError("invalid_request", 400,
+              "Antigravity rejected this request with RESOURCE_EXHAUSTED without quota details, including after the system-text compatibility retry.",
+              { providerId: "antigravity", providerStatus: 429, scope: "request" }, "upstream");
+          }
         }
+      } else if (!response.ok && isFailoverStatus(response.status)) {
+        const sandboxUrl = failoverAntigravityUrl(url, this.baseUrl);
+        if (sandboxUrl !== undefined) response = await attempt(sandboxUrl);
       }
       if (!response.ok) throw await mapUpstreamHttpError(response, "antigravity");
       // Headers arrived: the pre-stream deadline has served its purpose.
@@ -573,6 +592,34 @@ function isFailoverStatus(status: number): boolean {
  * Sandbox twin of a production Antigravity URL, or undefined when the base
  * is already custom (only the known production host has a sandbox twin).
  */
+
+/** Detects only the bare request-shaped refusal, not documented quota resets. */
+async function isBareAntigravityExhaustion(response: Response): Promise<boolean> {
+  if (response.status !== 429 || response.headers.has("retry-after") || response.headers.has("retry-after-ms")) return false;
+  const body: unknown = await response.clone().json().catch(() => undefined);
+  if (!isRecord(body) || !isRecord(body["error"])) return false;
+  const error = body["error"];
+  return error["status"] === "RESOURCE_EXHAUSTED" &&
+    typeof error["message"] === "string" &&
+    /^Resource has been exhausted \(e\.g\. check quota\)\.?$/.test(error["message"].trim()) &&
+    !(Array.isArray(error["details"]) && error["details"].length > 0);
+}
+
+function moveAntigravitySystemInstruction(
+  envelope: Record<string, unknown>,
+): Record<string, unknown> | undefined {
+  const request = envelope["request"];
+  if (!isRecord(request) || !isRecord(request["systemInstruction"])) return undefined;
+  const parts = request["systemInstruction"]["parts"];
+  if (!Array.isArray(parts) || parts.length === 0) return undefined;
+  const { systemInstruction: _systemInstruction, ...rest } = request;
+  const contents = Array.isArray(request["contents"]) ? request["contents"] : [];
+  const first: unknown = contents[0];
+  const moved = isRecord(first) && first["role"] === "user" && Array.isArray(first["parts"])
+    ? [{ ...first, parts: [...parts, ...first["parts"]] }, ...contents.slice(1)]
+    : [{ role: "user", parts }, ...contents];
+  return { ...envelope, request: { ...rest, contents: moved } };
+}
 export function failoverAntigravityUrl(url: string, baseUrl: string): string | undefined {
   if (!baseUrl.includes("daily-cloudcode-pa.googleapis.com")) return undefined;
   const sandboxBase = baseUrl.replace(
@@ -661,7 +708,7 @@ function buildAntigravityEnvelope(
       ? { generationConfig }
       : {}),
   };
-  if ((request.tools ?? []).some((tool) => tool.name === "web_search" || tool.name === "web_search_preview")) {
+  if ((request.tools ?? []).some((tool) => tool.tool_type === "web_search")) {
     const tools = Array.isArray(requestPayload["tools"])
       ? [...(requestPayload["tools"] as Record<string, unknown>[])]
       : [];
