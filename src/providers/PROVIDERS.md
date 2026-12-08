@@ -376,6 +376,10 @@ database. Per-provider entry points live in `integrations/`, registered as each 
   declared as the native `web_search` type: matching by name made a client's own
   `web_search` function collide with it, which upstream rejects with
   `tool_config.include_server_side_tool_invocations`.
+  The compatibility retry applies independently on production and sandbox responses.
+  Mixed native search and client functions enable server-side tool invocations;
+  Google `RetryInfo.retryDelay` is preserved as cooldown evidence instead of using
+  the generic rate-limit or capacity fallback.
 - **Tolerant `/models` parsing.** `fetchOpenAICompatibleModels` accepts `data|models|items` envelopes and
   assorted pricing/context field names, detects chat-vs-responses wire families per entry, sanitizes unknown
   ids via `sanitizeUpstreamLabel`, and falls back to the offline billing catalog: `modelsDevCatalog` loads

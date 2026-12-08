@@ -249,24 +249,45 @@ class AntigravityAdapter implements ProviderAdapter {
           body: JSON.stringify(body),
           signal: lifecycle.signal,
         });
-      let response = await attempt(url);
-      if (await isBareAntigravityExhaustion(response)) {
+      const attemptCompatible = async (target: string): Promise<Response> => {
+        let response = await attempt(target);
+        if (!(await isBareAntigravityExhaustion(response))) return response;
         const moved = moveAntigravitySystemInstruction(payload);
         if (moved) {
           await response.body?.cancel();
-          response = await attempt(url, moved);
-          if (await isBareAntigravityExhaustion(response)) {
-            await response.body?.cancel();
-            throw new GatewayError("invalid_request", 400,
-              "Antigravity rejected this request with RESOURCE_EXHAUSTED without quota details, including after the system-text compatibility retry.",
-              { providerId: "antigravity", providerStatus: 429, scope: "request" }, "upstream");
-          }
+          response = await attempt(target, moved);
+          if (!(await isBareAntigravityExhaustion(response))) return response;
         }
-      } else if (!response.ok && isFailoverStatus(response.status)) {
+        await response.body?.cancel();
+        throw new GatewayError("invalid_request", 400,
+          "Antigravity rejected this request with RESOURCE_EXHAUSTED without quota details, including after the system-text compatibility retry.",
+          { providerId: "antigravity", providerStatus: 429, scope: "request" }, "upstream");
+      };
+      let response = await attemptCompatible(url);
+      if (!response.ok && isFailoverStatus(response.status)) {
         const sandboxUrl = failoverAntigravityUrl(url, this.baseUrl);
-        if (sandboxUrl !== undefined) response = await attempt(sandboxUrl);
+        if (sandboxUrl !== undefined) {
+          await response.body?.cancel();
+          response = await attemptCompatible(sandboxUrl);
+        }
       }
-      if (!response.ok) throw await mapUpstreamHttpError(response, "antigravity");
+      if (!response.ok) {
+        const body: unknown = await response.clone().json().catch(() => undefined);
+        const error = isRecord(body) && isRecord(body["error"]) ? body["error"] : undefined;
+        const retryInfo = Array.isArray(error?.["details"])
+          ? error["details"].find((detail: unknown) => isRecord(detail) && detail["@type"] === "type.googleapis.com/google.rpc.RetryInfo")
+          : undefined;
+        const delay = isRecord(retryInfo) && typeof retryInfo["retryDelay"] === "string"
+          ? /^(\d+(?:\.\d+)?)s$/.exec(retryInfo["retryDelay"])
+          : null;
+        // Google carries reset evidence in RetryInfo rather than HTTP headers.
+        if (delay?.[1] && Number(delay[1]) > 0 && !response.headers.has("retry-after") && !response.headers.has("retry-after-ms")) {
+          const headers = new Headers(response.headers);
+          headers.set("retry-after-ms", String(Math.min(86_400_000, Math.ceil(Number(delay[1]) * 1000))));
+          response = new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+        }
+        throw await mapUpstreamHttpError(response, "antigravity");
+      }
       // Headers arrived: the pre-stream deadline has served its purpose.
       // From here the gateway stall/first-chunk watchdog (propagated via
       // context.abort_signal) governs the body.
@@ -714,9 +735,19 @@ function buildAntigravityEnvelope(
       : [];
     tools.push({ googleSearch: {} });
     requestPayload["tools"] = tools;
+    if ((request.tools ?? []).some((tool) => tool.tool_type !== "web_search")) {
+      requestPayload["toolConfig"] = {
+        ...(isRecord(requestPayload["toolConfig"]) ? requestPayload["toolConfig"] : {}),
+        includeServerSideToolInvocations: true,
+      };
+    }
   }
-  if (logicalModelId.includes("claude") && !isRecord(requestPayload["toolConfig"])) {
-    requestPayload["toolConfig"] = { functionCallingConfig: { mode: "VALIDATED" } };
+  if (logicalModelId.includes("claude")) {
+    const toolConfig = isRecord(requestPayload["toolConfig"]) ? requestPayload["toolConfig"] : {};
+    requestPayload["toolConfig"] = {
+      ...toolConfig,
+      ...(isRecord(toolConfig["functionCallingConfig"]) ? {} : { functionCallingConfig: { mode: "VALIDATED" } }),
+    };
   }
   applySkipThoughtSignatureBypass(requestPayload, logicalModelId);
 

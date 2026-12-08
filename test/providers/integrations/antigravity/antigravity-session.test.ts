@@ -237,6 +237,71 @@ describe("antigravity session stickiness", () => {
     expect(calls).toBe(2);
   });
 
+  test.each([false, true])("sandbox bare exhaustion retries the same payload compatibly (stream=%s)", async (stream) => {
+    const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (!url.includes("GenerateContent") && !url.includes(":generateContent")) return new Response("{}");
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      calls.push({ url, body });
+      if (calls.length === 1) return new Response(JSON.stringify({ error: { code: 503, message: "busy", status: "UNAVAILABLE" } }), { status: 503 });
+      if (requestOf(body)["systemInstruction"]) return new Response(JSON.stringify({ error: { code: 429, status: "RESOURCE_EXHAUSTED", message: "Resource has been exhausted (e.g. check quota)." } }), { status: 429 });
+      return stream
+        ? new Response(`data: ${JSON.stringify(RESPONSE_BODY)}\n\ndata: [DONE]\n\n`, { headers: { "content-type": "text/event-stream" } })
+        : new Response(JSON.stringify(RESPONSE_BODY));
+    }) as typeof fetch;
+    const events = await collect(new AntigravityAdapter({ fetch: fetcher }).dispatch(
+      request({ stream, system: [{ kind: "text", text: "Exact instruction" }] }), candidate(), context(),
+    ));
+    expect(events.at(-1)).toMatchObject({ state: "complete" });
+    expect(calls).toHaveLength(3);
+    expect(calls[2]?.url).toBe(calls[1]?.url);
+    expect(calls[2]?.url).toContain("sandbox.googleapis.com");
+    const contents = requestOf(calls[2]!.body)["contents"] as Array<{ parts: unknown[] }>;
+    expect(contents[0]?.parts).toContainEqual({ text: "Exact instruction" });
+  });
+
+  test("mixed native search and client functions dispatch with server-side tool invocations enabled", async () => {
+    const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (!String(input).includes(":generateContent")) return new Response("{}");
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      const config = requestOf(body)["toolConfig"] as Record<string, unknown> | undefined;
+      return config?.["includeServerSideToolInvocations"] === true
+        ? new Response(JSON.stringify(RESPONSE_BODY))
+        : new Response(JSON.stringify({ error: { code: 400, status: "INVALID_ARGUMENT", message: "Please enable tool_config.include_server_side_tool_invocations to use Built-in tools with Function calling." } }), { status: 400 });
+    }) as typeof fetch;
+    const events = await collect(new AntigravityAdapter({ fetch: fetcher }).dispatch(
+      request({ tools: [
+        { name: "web_search", tool_type: "web_search", jsonSchema: {} },
+        { name: "read_file", tool_type: "function", jsonSchema: { type: "object" } },
+      ] }), candidate(), context(),
+    ));
+    expect(events.at(-1)).toMatchObject({ state: "complete" });
+  });
+
+  test.each([
+    { headers: { "retry-after": "17" }, details: [], wait: 17_000 },
+    { headers: {}, details: [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "13s" }], wait: 13_000 },
+  ])("documented backoff is not converted to request refusal: %j", async ({ headers, details, wait }) => {
+    const fetcher = (async (input: RequestInfo | URL) => {
+      if (!String(input).includes(":generateContent")) return new Response("{}");
+      return new Response(JSON.stringify({ error: { code: 429, status: "RESOURCE_EXHAUSTED", message: "Resource has been exhausted (e.g. check quota).", details } }), { status: 429, headers });
+    }) as typeof fetch;
+    await expect(collect(new AntigravityAdapter({ fetch: fetcher }).dispatch(request(), candidate(), context())))
+      .rejects.toMatchObject({ status: 429, details: { retryAfterMs: wait } });
+  });
+
+  test("capacity RetryInfo survives mapping to the health cooldown", async () => {
+    const fetcher = (async (input: RequestInfo | URL) => {
+      if (!String(input).includes(":generateContent")) return new Response("{}");
+      return new Response(JSON.stringify({ error: { code: 503, status: "UNAVAILABLE", message: "No capacity available for model", details: [
+        { "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "5s" },
+      ] } }), { status: 503 });
+    }) as typeof fetch;
+    await expect(collect(new AntigravityAdapter({ fetch: fetcher }).dispatch(request(), candidate(), context())))
+      .rejects.toMatchObject({ status: 503, details: { retryAfterMs: 5_000 } });
+  });
+
   test("resetSession drops the conversation state", async () => {
     const captured: Record<string, unknown>[] = [];
     const adapter = new AntigravityAdapter({ fetch: mockFetch(captured) });
