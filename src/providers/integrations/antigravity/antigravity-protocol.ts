@@ -174,6 +174,8 @@ const ANTIGRAVITY_MODEL_WIRE_PROFILES: Readonly<
   // Anthropic on Antigravity caps at 64000 output tokens.
   "claude-opus-4-6-thinking": { maxOutputTokens: 64000 },
   "claude-sonnet-4-6": { maxOutputTokens: 64000 },
+  "claude-opus-5-5-medium": { maxOutputTokens: 64000 },
+  "claude-sonnet-5-5-medium": { maxOutputTokens: 64000 },
   // Live Gemini deployments include their effort in the ID itself.
   "gemini-4-hydrogen-low": { maxOutputTokens: 262144 },
   "gemini-4-hydrogen-medium": { maxOutputTokens: 262144 },
@@ -195,6 +197,16 @@ export function getAntigravityModelWireProfile(
 ): AntigravityModelWireProfile | undefined {
   return ANTIGRAVITY_MODEL_WIRE_PROFILES[wireModelId];
 }
+
+/** Curated roster shared with `ANTIGRAVITY_MODELS`; discovery never widens it. */
+export const ANTIGRAVITY_CURATED_MODEL_IDS: ReadonlySet<string> = new Set([
+  "gemini-4-neon-medium",
+  "gemini-4-neon-high",
+  "gemini-4-carbon-medium",
+  "gemini-4-hydrogen-medium",
+  "claude-opus-5-5-medium",
+  "claude-sonnet-5-5-medium",
+]);
 
 const ANTIGRAVITY_MODEL_DEFAULTS: Readonly<Record<string, string>> = {
   "claude-opus-4-6": "claude-opus-4-6-thinking",
@@ -246,6 +258,8 @@ function normalizeAntigravityDiscoveryModels(
     ) {
       continue;
     }
+    // The account can see deployments it cannot call. Publish the curated set.
+    if (!ANTIGRAVITY_CURATED_MODEL_IDS.has(wireId)) continue;
     const model = raw as AntigravityDiscoveryModel;
     const definition: ModelDefinition = {
       modelId: wireId,
@@ -269,6 +283,7 @@ function normalizeAntigravityDiscoveryModels(
   }
   // Keep friendly defaults only while their exact deployment is available.
   for (const [alias, wireId] of Object.entries(ANTIGRAVITY_MODEL_DEFAULTS)) {
+    if (!ANTIGRAVITY_CURATED_MODEL_IDS.has(wireId)) continue;
     const target = models.get(wireId);
     if (target !== undefined && !models.has(alias)) {
       models.set(alias, { ...target, modelId: alias });

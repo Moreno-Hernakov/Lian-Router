@@ -1,5 +1,43 @@
 # Changelog
 
+## 2.4.27
+
+### Antigravity publishes only the models this plan can call
+
+The Antigravity catalog was a static list of every SKU the wire had ever served,
+so the picker offered deployments that answer `404 Requested entity was not
+found` the moment they are chosen. The roster is now exactly the six SKUs a Pro
+account serves: `gemini-4-neon-medium`, `gemini-4-neon-high`,
+`gemini-4-carbon-medium`, `gemini-4-hydrogen-medium`,
+`claude-opus-5-5-medium`, `claude-sonnet-5-5-medium`. All six answer against a
+live account.
+
+Live discovery still runs, but it now filters to that curated set instead of
+replacing the catalog with whatever the account can see — an account sees
+deployments it cannot call, which is how `gemini-4-argon*`, the bare
+`gemini-4-neon`/`gemini-4-carbon` aliases, `gemini-3.8-flash-low/medium/high`
+and `gpt-oss-120b*` ended up published while every one of them 404s. Family
+aliases (`gemini-4-hydrogen`, `claude-opus-4-6`, …) are no longer re-published
+as extra rows; they still resolve at dispatch time, so an existing key or combo
+that names one keeps working.
+
+### One child key per address, per share template
+
+Enrolling from an address that already held a child of a *different* template
+was refused with `shared_key_ip_limit`. The uniqueness rule was global across
+templates: `api_keys_active_shared_ip_uidx` indexed `issued_client_ip_key`
+alone. Migration `0038` re-scopes it to `(parent_key_id, issued_client_ip_key)`,
+which is what the enrollment page always described. The same address can now
+join each template it is invited to; a second enrollment in the *same* template
+still returns 409, and the constraint name is unchanged so deployed gateways
+keep translating the duplicate correctly.
+
+### Share page "Copy key" returns to "Copy key"
+
+`copySecret` set the copied flag and never cleared it, so the button read
+"Copied" for the rest of the page's life and looked stuck. It now resets after
+1.5 seconds, matching the base-URL and copy-all buttons next to it.
+
 ## 2.4.26
 
 ### A new install can finish Xingchi onboarding

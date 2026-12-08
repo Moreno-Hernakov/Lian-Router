@@ -79,36 +79,16 @@ const antigravityModel = (
     webSearch: false,
   });
 
-// Enabled fetchAvailableModels roster; aliases below resolve to these exact IDs.
+// Operator-curated roster: only the SKUs this plan actually serves.
+// Everything else either 404s upstream ("Requested entity was not found")
+// or belongs to a plan the account does not hold, so it is never published.
 export const ANTIGRAVITY_MODELS: readonly ModelDefinition[] = [
-  antigravityModel("claude-sonnet-4-6", 250_000, 64_000, true),
-  antigravityModel("claude-opus-4-6-thinking", 250_000, 64_000, true),
-  antigravityModel("gemini-2.5-flash", 1_048_576, 65_535, true),
-  antigravityModel("gemini-2.5-flash-thinking", 1_048_576, 65_535, true),
-  antigravityModel("gemini-2.5-flash-lite", 1_048_576, 65_535, true),
-  antigravityModel("gemini-3-flash", 1_048_576, 65_536, true),
-  antigravityModel("gemini-3.1-flash-image", 65_536, 65_536, false),
-  antigravityModel("gemini-3.1-flash-lite", 1_048_576, 65_535, true),
-  antigravityModel("gemini-3.5-flash-lite", 1_048_576, 65_535, true),
-  antigravityModel("gemini-3.8-flash-low", 1_048_576, 65_536, true),
-  antigravityModel("gemini-3.8-flash-medium", 1_048_576, 65_536, true),
-  antigravityModel("gemini-3.8-flash-high", 1_048_576, 65_536, true),
-  antigravityModel("gemini-3.8-flash-tiered", 1_048_576, 65_536, true),
-  antigravityModel("gemini-4-hydrogen-low", 1_048_576, 262_144, true),
+  antigravityModel("gemini-4-neon-medium", 1_048_576, 262_144, true),
+  antigravityModel("gemini-4-neon-high", 1_048_576, 262_144, true),
+  antigravityModel("gemini-4-carbon-medium", 1_048_576, 262_144, true),
   antigravityModel("gemini-4-hydrogen-medium", 1_048_576, 262_144, true),
-  antigravityModel("gemini-4-hydrogen-high", 1_048_576, 262_144, true),
-  antigravityModel("gemini-4-hydrogen-xhigh", 1_048_576, 262_144, true),
-  antigravityModel("gemini-4-hydrogen-tiered-high", 1_048_576, 262_144, true),
-  antigravityModel("gemini-4-hydrogen-tiered-xhigh", 1_048_576, 262_144, true),
-  antigravityModel("gemini-4-hydrogen-sonar", 1_048_576, 65_536, true),
-  antigravityModel("gpt-oss-120b-medium", 131_072, 32_768, true, false),
-  antigravityModel("tab_flash_lite_preview", 16_384, 4_096, false, false),
-  antigravityModel("tab_jump_flash_lite_preview", 16_384, 4_096, false, false),
-  // Family defaults keep their established effort while targeting live deployments.
-  antigravityModel("claude-opus-4-6", 250_000, 64_000, true),
-  antigravityModel("gemini-3.8-flash", 1_048_576, 65_536, true),
-  antigravityModel("gemini-4-hydrogen", 1_048_576, 262_144, true),
-  antigravityModel("gpt-oss-120b", 131_072, 32_768, true, false),
+  antigravityModel("claude-opus-5-5-medium", 250_000, 64_000, true),
+  antigravityModel("claude-sonnet-5-5-medium", 250_000, 64_000, true),
 ];
 
 

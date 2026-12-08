@@ -596,8 +596,10 @@ export const apiKeys = pgTable(
   },
   (table) => [
     uniqueIndex("api_keys_key_hash_idx").on(table.keyHash),
+    // One active child per canonical IP *within each template*. A global index
+    // locks an address out of every other share after one enrollment.
     uniqueIndex("api_keys_active_shared_ip_uidx")
-      .on(table.issuedClientIpKey)
+      .on(table.parentKeyId, table.issuedClientIpKey)
       .where(sql`${table.parentKeyId} IS NOT NULL AND ${table.revokedAt} IS NULL`),
     index("api_keys_tenant_id_idx").on(table.tenantId),
     index("api_keys_parent_key_id_idx").on(table.parentKeyId),

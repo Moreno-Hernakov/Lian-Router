@@ -476,6 +476,8 @@ export function SharePage(): ReactElement {
   const copySecret = async () => {
     if (!secret) return;
     setCopied(await copyToClipboard(secret.key));
+    // Without this the label stays on "Copied" for the life of the page.
+    window.setTimeout(() => setCopied(false), 1500);
   };
 
   const copyBaseUrl = async (): Promise<void> => {
