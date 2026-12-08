@@ -177,6 +177,14 @@ parent whose accounts or routing settings carry a NULL tenant.
 
 ## Unreleased
 
+### Antigravity request refusals and mixed tools
+
+Sandbox request-shaped exhaustion now receives the same bounded compatibility
+retry as production, without parking a healthy account for fifteen minutes.
+Native search can coexist with client functions, and explicit Google retry
+delays are retained when a real capacity or rate limit blocks the model.
+
+
 #### Streamed Responses probe recovery
 
 Opaque non-stream Responses refusals get one bounded same-account streaming retry
