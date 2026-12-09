@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Model intelligence reference scores
+
+Provider model cards show a brain icon and intelligence points from the OMP
+2026-12-10 snapshot. Exact IDs, supported maker namespaces, Antigravity effort
+variants, and known AutoClaw/OpenCode/Cline spellings resolve reference scores.
+Unverified model identities or missing scores show N/A. Tooltips distinguish
+base-model references from benchmarks of the provider or reasoning deployment.
+
 ## 2.4.30
 
 ### Antigravity quota shows the groups the account is actually limited by
