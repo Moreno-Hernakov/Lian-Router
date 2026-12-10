@@ -542,13 +542,28 @@ export async function handleProviderProxyRequest(
                 // when the provider stays silent longer than the bound.
                 armStallWatchdog();
                 let result: IteratorResult<CanonicalEvent>;
+                const keepaliveTimer = setInterval(() => {
+                  if (state.abortController.signal.aborted) return;
+                  const now = Date.now();
+                  if (now - lastKeepaliveAtMs >= 15_000) {
+                    lastKeepaliveAtMs = now;
+                    try {
+                      controller.enqueue(KEEPALIVE_COMMENT_BYTES);
+                    } catch {
+                      clearInterval(keepaliveTimer);
+                    }
+                  }
+                }, 15_000);
+                keepaliveTimer.unref?.();
                 try {
                   result = await iterator.next();
                 } catch (err) {
+                  clearInterval(keepaliveTimer);
                   clearStallWatchdog();
                   if (await retryUncommittedResponsesPrelude()) continue;
                   throw err;
                 }
+                clearInterval(keepaliveTimer);
                 clearStallWatchdog();
                 if (result.done) {
                   if (await retryUncommittedResponsesPrelude()) continue;

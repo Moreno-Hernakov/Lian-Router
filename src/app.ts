@@ -220,10 +220,19 @@ export function createGatewayApp(deps: GatewayAppDeps) {
         server,
       }: {
         request: Request;
-        server?: { requestIP(request: Request): { address: string } | null } | null;
+        server?: {
+          requestIP(request: Request): { address: string } | null;
+          timeout?(request: Request, seconds: number): void;
+        } | null;
       }) => {
         const address = server?.requestIP(request)?.address;
         if (address) peerAddresses.set(request, address);
+        const path = fastPathname(request.url);
+        if (path.startsWith("/v1/") || path.endsWith("/stream")) {
+          // Proxy dispatches and console SSE streams own their own deadlines/heartbeats;
+          // Bun's socket idleTimeout must not abort silent upstream reasoning or idle SSE.
+          server?.timeout?.(request, 0);
+        }
       },
     )
     .get("/health", () => ({ status: "ok" as const }))

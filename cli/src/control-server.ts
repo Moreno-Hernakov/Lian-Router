@@ -113,10 +113,13 @@ const LOOPBACK_ADDRESSES: readonly string[] = ["127.0.0.1", "::1", "::ffff:127.0
  */
 const OPEN_WEB_DEDUPE_MS = 3_000;
 
+const SSE_HEARTBEAT_MS = 25_000;
+
 export class ControlServer {
   private readonly options: ControlServerOptions;
   private server: ReturnType<typeof Bun.serve> | undefined;
   private readonly clients = new Set<ReadableStreamDefaultController<Uint8Array>>();
+  private readonly heartbeats = new Map<ReadableStreamDefaultController<Uint8Array>, ReturnType<typeof setInterval>>();
   private readonly encoder = new TextEncoder();
   private token = "";
   private unsubscribe: (() => void) | undefined;
@@ -175,6 +178,7 @@ export class ControlServer {
     const server = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
+      idleTimeout: 0,
       fetch: (request, server) => this.handle(request, server),
     });
     // `Server.port` is optional in the Bun types because a unix-socket server has
@@ -203,6 +207,10 @@ export class ControlServer {
     this.unsubscribe?.();
     this.unsubscribe = undefined;
     this.publish({ type: "shutdown" });
+    for (const timer of this.heartbeats.values()) {
+      clearInterval(timer);
+    }
+    this.heartbeats.clear();
     for (const controller of this.clients) {
       try {
         controller.close();
@@ -416,6 +424,7 @@ export class ControlServer {
     // The controller is captured so `cancel` can unregister the exact stream the
     // client dropped; `cancel` receives a reason, not the controller.
     let registered: ReadableStreamDefaultController<Uint8Array> | undefined;
+    const pingBytes = this.encoder.encode(": ping\n\n");
     const stream = new ReadableStream<Uint8Array>({
       start: (controller) => {
         registered = controller;
@@ -430,9 +439,25 @@ export class ControlServer {
             `data: ${JSON.stringify({ type: "update", update: this.updateSnapshot })}\n\n`,
           ),
         );
+        const heartbeat = setInterval(() => {
+          try {
+            controller.enqueue(pingBytes);
+          } catch {
+            clearInterval(heartbeat);
+            this.heartbeats.delete(controller);
+            this.clients.delete(controller);
+          }
+        }, SSE_HEARTBEAT_MS);
+        heartbeat.unref();
+        this.heartbeats.set(controller, heartbeat);
       },
       cancel: () => {
         if (registered !== undefined) {
+          const heartbeat = this.heartbeats.get(registered);
+          if (heartbeat !== undefined) {
+            clearInterval(heartbeat);
+            this.heartbeats.delete(registered);
+          }
           this.clients.delete(registered);
         }
       },

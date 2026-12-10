@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Keep-alive & idle socket stability
+
+- `LIANROUTER_SERVER_IDLE_TIMEOUT` now defaults to `255` (Bun's per-socket ceiling) and proxy `/v1/*` and console `*/stream` routes disable Bun's socket idle timeout (`server.timeout(request, 0)`) so long upstream reasoning silences and SSE streams do not drop with `ECONNRESET`.
+- Streaming dispatch emits SSE `: keepalive` comments every 15s even while awaiting the next upstream chunk during upstream silences.
+- Direct `pinnedFetch` egress bypasses `http.globalAgent` / `https.globalAgent` pooling (`agent: false`) so non-idempotent POST requests never hit `ECONNRESET` on stale pooled upstream sockets.
+- `cli/src/control-server.ts` sets `idleTimeout: 0` and sends `: ping` heartbeats on `/events` SSE streams.
+
 ### Model intelligence reference scores
 
 Provider model cards show a brain icon and intelligence points from the OMP

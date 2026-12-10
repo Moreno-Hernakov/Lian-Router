@@ -94,10 +94,8 @@ if (boot) {
       // address so the gateway is unreachable from the network except through
       // the proxy. Containers keep the 0.0.0.0 default.
       hostname,
-      // Cap idle sockets so a Slowloris/keep-alive-abuse client cannot
-      // pin one of the server's `maxRequestBodySize`-budgeted sockets
-      // indefinitely. 60 s aligns with the DB pool idle timeout so all
-      // long-idle resources reap together.
+      // Cap idle HTTP sockets at Bun's 255 s ceiling while /v1/* and SSE
+      // streams opt into their own request/stall deadlines via server.timeout(req, 0).
       idleTimeout: resolveIdleTimeout(),
       // Enable Bun's SO_REUSEPORT load-balancing so multi-worker deploys
       // (or a second omp process) can share the same port without a
