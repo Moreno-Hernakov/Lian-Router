@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.4.32
 
 ### Keep-alive & idle socket stability
 
