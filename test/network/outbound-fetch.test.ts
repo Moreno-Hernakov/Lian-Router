@@ -45,6 +45,39 @@ describe("createValidatedFetch transport selection", () => {
     expect(response.status).toBe(200);
     expect(await response.text()).toBe("ok-http1");
   });
+  test("direct POST never reuses a stale globalAgent keep-alive socket after idle close", async () => {
+    let connections = 0;
+    const server = http.createServer((_req, res) => {
+      res.writeHead(200, { "content-type": "text/plain", "content-length": "2" });
+      res.end("ok");
+    });
+    server.on("connection", (socket) => {
+      connections += 1;
+      let requests = 0;
+      socket.on("data", () => {
+        requests += 1;
+        if (connections === 1 && requests === 2) {
+          socket.destroy();
+        }
+      });
+    });
+    servers.push(server);
+    const { promise: listening, resolve: onListen } = Promise.withResolvers<number>();
+    server.listen(0, "127.0.0.1", () => onListen((server.address() as AddressInfo).port));
+    const port = await listening;
+    const fetchFn = createValidatedFetch({
+      policy: loopbackPolicy,
+      resolveFn: resolveLoopback,
+    });
+    const first = await fetchFn(`http://127.0.0.1:${port}/`, { method: "POST", body: "{}" });
+    expect(first.status).toBe(200);
+    expect(await first.text()).toBe("ok");
+    const second = await fetchFn(`http://127.0.0.1:${port}/`, { method: "POST", body: "{}" });
+    expect(second.status).toBe(200);
+    expect(await second.text()).toBe("ok");
+    expect(connections).toBe(2);
+  });
+
 
   test("direct DNS failures preserve their network classification", async () => {
     const error = new GatewayError("transport_unavailable", 502, "DNS unavailable", {}, "network");

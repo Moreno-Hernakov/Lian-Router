@@ -111,7 +111,7 @@ export const CONFIG_SPEC = {
     min: 1024,
     max: Number.MAX_SAFE_INTEGER,
   },
-  LIANROUTER_SERVER_IDLE_TIMEOUT: { kind: "int", default: 60, min: 0, max: 86_400 },
+  LIANROUTER_SERVER_IDLE_TIMEOUT: { kind: "int", default: 255, min: 0, max: 255 },
 
   // Network policy (trusted proxy + SSRF)
   TRUSTED_PROXY_CIDRS: { kind: "list" },

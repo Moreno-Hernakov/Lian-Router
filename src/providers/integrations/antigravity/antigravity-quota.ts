@@ -74,8 +74,57 @@ function mergeWindow(left: ProviderQuotaWindow, right: ProviderQuotaWindow): Pro
   };
 }
 
+/**
+ * The client's own wording for a summarised bucket. Upstream sends
+ * `window: "weekly"`/`"5h"` plus a displayName that ends in "Remaining"; the
+ * console row already carries the remaining percentage, so the label states
+ * only which limit it is.
+ */
+function quotaWindowLabel(windowId: string, displayName: string | null): string {
+  const window = windowId.toLowerCase();
+  if (window === "weekly" || window === "week") return "Weekly limit";
+  if (window === "5h" || window === "five_hour" || window === "5-hour") return "5h limit";
+  if (window === "daily" || window === "day") return "Daily limit";
+  const trimmed = displayName?.replace(/\s+Remaining$/i, "").trim();
+  return trimmed !== undefined && trimmed.length > 0 ? trimmed : "Quota";
+}
+
 function parseAntigravityQuota(body: unknown): ProviderQuotaResult {
   const payload = quotaRecord(body);
+  const groups = Array.isArray(payload.groups) ? payload.groups : [];
+  if (groups.length > 0) {
+    const windows: ProviderQuotaWindow[] = [];
+    for (const rawGroup of groups) {
+      const group = record(rawGroup);
+      if (!group) continue;
+      const groupLabel = text(group.displayName) ?? "Quota";
+      const buckets = Array.isArray(group.buckets) ? group.buckets : [];
+      for (const rawBucket of buckets) {
+        const bucket = record(rawBucket);
+        if (!bucket) continue;
+        const remaining = number(bucket.remainingFraction);
+        const reset = isoDate(bucket.resetTime);
+        if (remaining === null && reset === null) continue;
+        const windowId = text(bucket.window) ?? text(bucket.bucketId) ?? "quota";
+        windows.push(
+          percentWindow(
+            text(bucket.bucketId) ?? `${groupLabel}:${windowId}`,
+            `${groupLabel} · ${quotaWindowLabel(windowId, text(bucket.displayName))}`,
+            remaining === null ? null : (1 - Math.min(1, Math.max(0, remaining))) * 100,
+            reset,
+          ),
+        );
+      }
+    }
+    if (windows.length > 0) {
+      return {
+        source: "antigravity",
+        plan: text(payload.tier) ?? text(payload.plan) ?? "Antigravity",
+        windows,
+        error: null,
+      };
+    }
+  }
   const models =
     record(payload.models) ?? record(payload.modelQuotas) ?? record(payload.quota) ?? {};
   const grouped = new Map<string, ProviderQuotaWindow>();
@@ -103,7 +152,7 @@ function parseAntigravityQuota(body: unknown): ProviderQuotaResult {
         const window = percentWindow(
           `${family.key}:${slot}`,
           `${family.label} · ${windowLabel}`,
-          remaining === null ? 100 : (1 - Math.min(1, Math.max(0, remaining))) * 100,
+          remaining === null ? null : (1 - Math.min(1, Math.max(0, remaining))) * 100,
           reset,
         );
         const key = `${family.key}:${slot}:${windowLabel}`;

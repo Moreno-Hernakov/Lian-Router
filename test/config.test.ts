@@ -10,6 +10,7 @@ import {
   resolveDashboardDist,
   resolveHost,
   resolveFallbackRetryBaseMs,
+  resolveIdleTimeout,
   resolveFallbackRetryCapMs,
   resolveOpenCodeFtBaseUrl,
   resolvePort,
@@ -63,6 +64,19 @@ describe("HTTP listener + dashboard runtime", () => {
     });
     withEnvironment("LIANROUTER_HOST", "127.0.0.1", () => {
       expect(resolveHost()).toBe("127.0.0.1");
+    });
+  });
+  test("resolveIdleTimeout defaults to 255s and rejects values above Bun's ceiling", () => {
+    withEnvironment("LIANROUTER_SERVER_IDLE_TIMEOUT", undefined, () => {
+      expect(resolveIdleTimeout()).toBe(255);
+    });
+    withEnvironment("LIANROUTER_SERVER_IDLE_TIMEOUT", "120", () => {
+      expect(resolveIdleTimeout()).toBe(120);
+    });
+    withEnvironment("LIANROUTER_SERVER_IDLE_TIMEOUT", "256", () => {
+      expect(() => resolveIdleTimeout()).toThrow(
+        "LIANROUTER_SERVER_IDLE_TIMEOUT must be an integer between 0 and 255",
+      );
     });
   });
 });

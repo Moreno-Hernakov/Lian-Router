@@ -126,7 +126,11 @@ async function pinnedFetch(
         method: init.method ?? "GET",
         headers: outboundHeaders,
         signal: init.signal ?? undefined,
-        ...(agent ? { agent } : { lookup }),
+        // Direct egress creates one validated TCP socket per request (`agent: false`)
+        // instead of pooling via `http.globalAgent`/`https.globalAgent` (which defaults
+        // to `keepAlive: true` in Bun and causes ECONNRESET on idle upstream closes).
+        agent: agent ?? false,
+        ...(agent ? {} : { lookup }),
         ...(url.protocol === "https:" ? { servername: url.hostname } : {}),
       },
       (response) => {

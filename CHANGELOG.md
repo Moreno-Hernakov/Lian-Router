@@ -15,6 +15,39 @@ Fixed a tray icon initialization failure that could show “The target argument
 must be of type Buffer or Uint8Array. Received an instance of TypeError” after
 the launcher console disappeared.
 
+## 2.4.32
+
+### Keep-alive & idle socket stability
+
+- `LIANROUTER_SERVER_IDLE_TIMEOUT` now defaults to `255` (Bun's per-socket ceiling) and proxy `/v1/*` and console `*/stream` routes disable Bun's socket idle timeout (`server.timeout(request, 0)`) so long upstream reasoning silences and SSE streams do not drop with `ECONNRESET`.
+- Streaming dispatch emits SSE `: keepalive` comments every 15s even while awaiting the next upstream chunk during upstream silences.
+- Direct `pinnedFetch` egress bypasses `http.globalAgent` / `https.globalAgent` pooling (`agent: false`) so non-idempotent POST requests never hit `ECONNRESET` on stale pooled upstream sockets.
+- `cli/src/control-server.ts` sets `idleTimeout: 0` and sends `: ping` heartbeats on `/events` SSE streams.
+
+### Model intelligence reference scores
+
+Provider model cards show a brain icon and intelligence points from the OMP
+2026-12-10 snapshot. Exact IDs, supported maker namespaces, Antigravity effort
+variants, and known AutoClaw/OpenCode/Cline spellings resolve reference scores.
+Unverified model identities or missing scores show N/A. Tooltips distinguish
+base-model references from benchmarks of the provider or reasoning deployment.
+
+## 2.4.30
+
+### Antigravity quota shows the groups the account is actually limited by
+
+The Antigravity card read `retrieveUserQuotaSummary`, whose live shape is
+`groups[].buckets[]` — one row per model group, each with a weekly and a
+five-hour limit. The parser only knew the legacy per-model `quotaInfo` shape, so
+the summary produced no windows, the collector fell back to
+`fetchAvailableModels`, and the card showed two flat rows ("Google · Quota",
+"Claude · Quota") at 100% with a five-hour reset. The summary is now read
+directly and reports `Gemini Models · Weekly limit`, `Gemini Models · 5h limit`,
+`Claude and GPT models · Weekly limit` and `Claude and GPT models · 5h limit`,
+each with its own remaining fraction and reset time — the same four numbers the
+vendor's own Usage popover shows. The legacy per-model shape stays as a fallback
+for accounts whose summary is empty.
+
 ## 2.4.29
 
 ### Antigravity request compatibility and model variants

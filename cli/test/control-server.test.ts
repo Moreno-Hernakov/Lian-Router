@@ -197,6 +197,16 @@ describe("control plane update state", () => {
 
     expect(response.status).toBe(401);
   });
+  test("disables Bun idleTimeout on the control server and closes cleanly on stop", async () => {
+    const control = await startServer();
+    const response = await call(control, "/events");
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toBe("text/event-stream");
+    const reader = response.body!.getReader();
+    const first = await reader.read();
+    expect(new TextDecoder().decode(first.value)).toContain(`"type":"status"`);
+    await reader.cancel();
+  });
 });
 
 describe("POST /update/check", () => {

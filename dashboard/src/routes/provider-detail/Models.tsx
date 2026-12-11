@@ -34,6 +34,7 @@ import { type ProbeRowResult } from "../../lib/probe-view";
 import { toast } from "../../lib/toast";
 import { useTrackedTimeout } from "../../lib/use-timeout";
 import type { ModelCatalogEntry } from "../../lib/contracts";
+import { modelIntelligence, MODEL_INTELLIGENCE_SOURCE } from "../../lib/model-intelligence";
 
 function formatModelTokens(value: number | null): string {
   if (value === null) return "\u2014";
@@ -302,6 +303,7 @@ function ModelCard({
   const [copied, setCopied] = useState(false);
   const [probeResult, setProbeResult] = useState<ProbeRowResult | null>(null);
   const scheduleCopyReset = useTrackedTimeout();
+  const intelligence = modelIntelligence(model.modelId, providerId);
 
 
   const runProbe = () => {
@@ -571,6 +573,15 @@ function ModelCard({
             )}
           </span>
         </div>
+
+        <span
+          title={intelligence === null ? "No verified intelligence score: model identity unavailable, source missing, or sources disagree" : `${MODEL_INTELLIGENCE_SOURCE}; named variants use their base-model reference, not a separate deployment benchmark`}
+          aria-label={intelligence === null ? "Intelligence score unavailable" : `Intelligence score ${intelligence.toFixed(1)}`}
+          style={{ display: "inline-flex", alignItems: "center", gap: "5px", alignSelf: "flex-start", fontSize: "11px", color: intelligence === null ? "var(--text-tertiary)" : "var(--purple)", fontVariantNumeric: "tabular-nums" }}
+        >
+          <Brain size={12} aria-hidden="true" />
+          <span>{intelligence === null ? "N/A" : intelligence.toFixed(1)} <span style={{ color: "var(--text-secondary)" }}>Intelligence</span></span>
+        </span>
 
         {/*
           The probe's answer lands in the button state (✓/latency), not in a
