@@ -2,7 +2,12 @@
 
 ## Unreleased
 
+### DNS recovery after network changes
 
+Upstream hostname lookups now use the operating system resolver so they follow
+the current network configuration after sleep, Wi-Fi changes, or VPN changes.
+DNS failures return a retryable network 502 instead of an invalid-request 400;
+request cancellation remains 499 and SSRF address validation remains enforced.
 
 ### Windows tray startup
 
