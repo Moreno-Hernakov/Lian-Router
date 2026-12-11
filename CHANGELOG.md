@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+
+
+### Windows tray startup
+
+Fixed a tray icon initialization failure that could show “The target argument
+must be of type Buffer or Uint8Array. Received an instance of TypeError” after
+the launcher console disappeared.
+
 ## 2.4.29
 
 ### Antigravity request compatibility and model variants
